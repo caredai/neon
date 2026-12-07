@@ -1988,7 +1988,7 @@ def test_membership_api(neon_env_builder: NeonEnvBuilder):
 
     # Create timeline.
     create_r = TimelineCreateRequest(
-        tenant_id, timeline_id, init_conf, 150002, Lsn("0/1000000"), commit_lsn=None
+        tenant_id, timeline_id, init_conf, 170002, Lsn("0/1000000"), commit_lsn=None
     )
     log.info(f"sending {create_r.to_json()}")
     http_cli.timeline_create(create_r)
