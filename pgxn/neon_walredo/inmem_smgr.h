@@ -16,5 +16,6 @@ extern const f_smgr *smgr_inmem(ProcNumber backend, NRelFileInfo rinfo);
 extern void smgr_init_inmem(void);
 #endif
 extern void install_inmem_smgr(void);
+extern void reset_inmem_smgr(void);
 
 #endif /* INMEM_SMGR_H */

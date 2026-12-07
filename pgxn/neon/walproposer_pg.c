@@ -743,7 +743,8 @@ record_pageserver_feedback(PageserverFeedback *ps_feedback, shardno_t num_shards
 	Assert(ps_feedback->shard_number < num_shards);
 
 	// Begin Hadron: Record any corruption signal from the pageserver first.
-	if (ps_feedback->corruption_detected) {
+	// The counters exist only in lakebase mode (see neon_shmem_startup_hook).
+	if (ps_feedback->corruption_detected && lakebase_mode) {
 		pg_atomic_write_u32(&databricks_metrics_shared->ps_corruption_detected, 1);
 	}
 

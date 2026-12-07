@@ -50,7 +50,7 @@ pub async fn do_run_initdb(args: RunInitdbArgs<'_>) -> Result<(), Error> {
         superuser,
         locale,
         initdb_bin: initdb_bin_path,
-        pg_version: _,
+        pg_version,
         library_search_path,
         pgdata,
     } = args;
@@ -83,6 +83,13 @@ pub async fn do_run_initdb(args: RunInitdbArgs<'_>) -> Result<(), Error> {
     // C.UTF-8. It is guaranteed to be consistent throughout a major release,
     // which makes it safer for collation, and it is also faster.
     initdb_command.args(["--locale-provider", "builtin"]);
+
+    // initdb enables data checksums by default since PostgreSQL 18 (v19 here). Neon does
+    // not maintain page checksums (pages are rebuilt by WAL redo in the
+    // pageserver), so keep them off, as they were by default up to v17.
+    if pg_version >= PgMajorVersion::PG19 {
+        initdb_command.arg("--no-data-checksums");
+    }
 
     let initdb_proc = initdb_command.spawn().map_err(Error::Spawn)?;
 

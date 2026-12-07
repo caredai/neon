@@ -130,6 +130,7 @@ fn parse_pg_version(human_version: &str) -> PgMajorVersion {
     {
         Some(captures) if captures.len() == 2 => match &captures["major"] {
             "17" => return PG17,
+            "19" => return PG19,
             _ => {}
         },
         _ => {}
@@ -338,6 +339,8 @@ mod tests {
         assert_eq!(parse_pg_version("PostgreSQL 17beta1"), PG17);
         assert_eq!(parse_pg_version("PostgreSQL 17rc2"), PG17);
         assert_eq!(parse_pg_version("PostgreSQL 17extra"), PG17);
+        assert_eq!(parse_pg_version("PostgreSQL 19.0"), PG19);
+        assert_eq!(parse_pg_version("PostgreSQL 19devel"), PG19);
     }
 
     #[test]

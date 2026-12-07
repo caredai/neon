@@ -2296,6 +2296,8 @@ neon_startreadv(PgAioHandle *ioh, SMgrRelation reln, ForkNumber forknum,
 	}
 
 	pgaio_io_set_target_smgr(ioh, reln, forknum, blocknum, nblocks, false);
+	/* md's completion callback converts the byte count into blocks */
+	pgaio_io_register_callbacks(ioh, PGAIO_HCB_MD_READV, 0);
 	pgaio_io_complete_readv(ioh, nblocks, (uint64) blocknum * BLCKSZ);
 }
 

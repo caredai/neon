@@ -106,6 +106,8 @@
 #endif
 #include "storage/ipc.h"
 #if PG_MAJORVERSION_NUM >= 19
+#include "storage/aio_subsys.h"
+#include "storage/lock.h"
 #include "storage/shmem_internal.h"
 #endif
 #include "storage/pg_shmem.h"
@@ -328,6 +330,16 @@ WalRedoMain(int argc, char *argv[])
 	 * this before we can use LWLocks.
 	 */
 	InitAuxiliaryProcess();
+
+#if PG_MAJORVERSION_NUM >= 19
+	/*
+	 * The backend-local parts of BaseInit() that redo needs. Before PG 18,
+	 * InitLocks() also created the local lock table; now it is per-backend,
+	 * and the visibility map code takes a relation extension lock.
+	 */
+	pgaio_init_backend();
+	InitLockManagerAccess();
+#endif
 
 	SetProcessingMode(NormalProcessing);
 
@@ -905,7 +917,11 @@ ApplyRecord(StringInfo input_message)
 	 */
 	lsn = pq_getmsgint64(input_message);
 
+#if PG_MAJORVERSION_NUM >= 19
+	reset_inmem_smgr();
+#else
 	smgrinit();					/* reset inmem smgr state */
+#endif
 
 	/* note: the input must be aligned here */
 	record = (XLogRecord *) pq_getmsgbytes(input_message, sizeof(XLogRecord));

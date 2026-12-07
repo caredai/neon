@@ -399,6 +399,8 @@ inmem_startreadv(PgAioHandle *ioh, SMgrRelation reln, ForkNumber forknum,
 	}
 
 	pgaio_io_set_target_smgr(ioh, reln, forknum, blocknum, nblocks, false);
+	/* md's completion callback converts the byte count into blocks */
+	pgaio_io_register_callbacks(ioh, PGAIO_HCB_MD_READV, 0);
 	pgaio_io_complete_readv(ioh, nblocks, (uint64) blocknum * BLCKSZ);
 }
 
@@ -465,6 +467,17 @@ static const struct f_smgr inmem_smgr =
 	.smgr_read_slru_segment = NULL,
 #endif
 };
+
+/*
+ * Forget all pages, before applying the next record. On PG 19 walredo calls
+ * this instead of smgrinit(), which registers an on_proc_exit callback on
+ * every call and would run out of slots.
+ */
+void
+reset_inmem_smgr(void)
+{
+	inmem_init();
+}
 
 void
 install_inmem_smgr(void)
