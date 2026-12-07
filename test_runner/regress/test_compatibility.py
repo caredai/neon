@@ -484,6 +484,10 @@ HISTORIC_DATA_SETS = [
 ]
 
 
+@pytest.mark.skip(
+    reason="[pigeon] historic datasets are hosted in Neon's S3 bucket (403 since 2026-12); "
+    "Pigeon has no pre-fork data to stay compatible with. Re-enable with our own snapshots."
+)
 @pytest.mark.parametrize("dataset", HISTORIC_DATA_SETS)
 @pytest.mark.xdist_group("compatibility")
 def test_historic_storage_formats(
