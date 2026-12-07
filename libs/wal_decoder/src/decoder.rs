@@ -273,10 +273,17 @@ impl MetadataRecord {
                 }
             }
             // PG 19 registers the visibility-map page as a block reference of
-            // the heap record, so the VM change reaches the VM key through the
-            // generic block-reference path. Synthesizing ClearVmBits as well
-            // would clear the bits twice (pg19-wal-format §4.2, §4.3 item 4).
-            PgMajorVersion::PG19 => {}
+            // the heap record, so the VM change normally reaches the VM key
+            // through the generic block-reference path (pg19-wal-format §4.2,
+            // §4.3 item 4). Only a cleared bit that has no VM reference is
+            // synthesized here; see `v19_unreferenced_vm_clear`.
+            PgMajorVersion::PG19 => {
+                if let Some((new, old, f)) = Self::v19_unreferenced_vm_clear(decoded) {
+                    new_heap_blkno = new;
+                    old_heap_blkno = old;
+                    flags = f;
+                }
+            }
         }
 
         if new_heap_blkno.is_some() || old_heap_blkno.is_some() {
@@ -378,10 +385,17 @@ impl MetadataRecord {
                 }
             }
             // PG 19 registers the visibility-map page as a block reference of
-            // the heap record, so the VM change reaches the VM key through the
-            // generic block-reference path. Synthesizing ClearVmBits as well
-            // would clear the bits twice (pg19-wal-format §4.2, §4.3 item 4).
-            PgMajorVersion::PG19 => {}
+            // the heap record, so the VM change normally reaches the VM key
+            // through the generic block-reference path (pg19-wal-format §4.2,
+            // §4.3 item 4). Only a cleared bit that has no VM reference is
+            // synthesized here; see `v19_unreferenced_vm_clear`.
+            PgMajorVersion::PG19 => {
+                if let Some((new, old, f)) = Self::v19_unreferenced_vm_clear(decoded) {
+                    new_heap_blkno = new;
+                    old_heap_blkno = old;
+                    flags = f;
+                }
+            }
         }
 
         if new_heap_blkno.is_some() || old_heap_blkno.is_some() {
@@ -403,6 +417,134 @@ impl MetadataRecord {
         } else {
             Ok(None)
         }
+    }
+
+    /// On PostgreSQL 19, `heap_insert()`, `heap_update()` and friends register
+    /// the visibility-map page in the heap record only if
+    /// `visibilitymap_clear()` changed it, i.e. only if the bit was set in the
+    /// compute's copy of the VM page. The record's `*_ALL_VISIBLE_CLEARED` /
+    /// `ALL_FROZEN_CLEARED` flag says the heap page was all-visible, which
+    /// upstream treats as enough. In Neon, the compute's VM page and the
+    /// pageserver's can differ: for example, `CREATE DATABASE` WAL-logs the
+    /// copied VM page with `page_std`, which drops the map from the image,
+    /// and a compute that later reads the page through the LFC or at an older
+    /// LSN sees the bit clear while the pageserver still has it set. The
+    /// pageserver then never clears that bit, and a later read shows a VM bit
+    /// on a page that is not all-visible. PostgreSQL 17 and earlier cleared
+    /// the bits from the flags alone, so do that here for each heap block
+    /// whose flag is set and that no VM block reference covers. Clearing a VM
+    /// bit is always safe.
+    ///
+    /// Returns `(new_heap_blkno, old_heap_blkno, flags)`, or `None` if nothing
+    /// is left to clear.
+    fn v19_unreferenced_vm_clear(
+        decoded: &DecodedWALRecord,
+    ) -> Option<(Option<u32>, Option<u32>, u8)> {
+        use postgres_ffi_types::forknum::MAIN_FORKNUM;
+
+        let main_data = decoded.record.get(decoded.main_data_offset..)?;
+        let flag_at = |offset: usize| main_data.get(offset).copied().unwrap_or(0);
+        let heap_blk = |id: u8| {
+            decoded
+                .blocks
+                .iter()
+                .find(|b| b.block_id == id && b.forknum == MAIN_FORKNUM)
+                .map(|b| b.blkno)
+        };
+        let vm_blk = |id: u8| {
+            decoded
+                .blocks
+                .iter()
+                .find(|b| b.block_id == id && b.forknum == VISIBILITYMAP_FORKNUM)
+                .map(|b| b.blkno)
+        };
+        // A heap block whose VM page is referenced by the record is left to
+        // that reference: two values for one key at one LSN would replace
+        // each other.
+        let vm_page_referenced = |heap_blkno: u32| {
+            decoded.blocks.iter().any(|b| {
+                b.forknum == VISIBILITYMAP_FORKNUM
+                    && b.blkno == pg_constants::HEAPBLK_TO_MAPBLOCK(heap_blkno)
+            })
+        };
+        let uncovered = |heap_blkno: Option<u32>| heap_blkno.filter(|&b| !vm_page_referenced(b));
+
+        let info = decoded.xl_info & pg_constants::XLOG_HEAP_OPMASK;
+        let (new, old, flags) = match (decoded.xl_rmid, info) {
+            // xl_heap_insert / xl_neon_heap_insert: flags at byte 2.
+            (pg_constants::RM_HEAP_ID, pg_constants::XLOG_HEAP_INSERT)
+            | (pg_constants::RM_NEON_ID, pg_constants::XLOG_NEON_HEAP_INSERT) => {
+                let cleared = flag_at(2) & pg_constants::XLH_INSERT_ALL_VISIBLE_CLEARED != 0;
+                let new = if cleared && vm_blk(1).is_none() {
+                    heap_blk(0)
+                } else {
+                    None
+                };
+                (new, None, pg_constants::VISIBILITYMAP_VALID_BITS)
+            }
+            // xl_heap_delete / xl_neon_heap_delete: flags at byte 7.
+            (pg_constants::RM_HEAP_ID, pg_constants::XLOG_HEAP_DELETE)
+            | (pg_constants::RM_NEON_ID, pg_constants::XLOG_NEON_HEAP_DELETE) => {
+                let cleared = flag_at(7) & pg_constants::XLH_DELETE_ALL_VISIBLE_CLEARED != 0;
+                let new = if cleared && vm_blk(1).is_none() {
+                    heap_blk(0)
+                } else {
+                    None
+                };
+                (new, None, pg_constants::VISIBILITYMAP_VALID_BITS)
+            }
+            // xl_heap_multi_insert / xl_neon_heap_multi_insert: flags at byte 0.
+            (pg_constants::RM_HEAP2_ID, pg_constants::XLOG_HEAP2_MULTI_INSERT)
+            | (pg_constants::RM_NEON_ID, pg_constants::XLOG_NEON_HEAP_MULTI_INSERT) => {
+                let cleared = flag_at(0) & pg_constants::XLH_INSERT_ALL_VISIBLE_CLEARED != 0;
+                let new = if cleared && vm_blk(1).is_none() {
+                    heap_blk(0)
+                } else {
+                    None
+                };
+                (new, None, pg_constants::VISIBILITYMAP_VALID_BITS)
+            }
+            // xl_heap_update / xl_neon_heap_update: flags at byte 7. The VM
+            // references are 2 (VM_NEW, which also covers the old heap page
+            // when it is on the same VM page) and 3 (VM_OLD).
+            (pg_constants::RM_HEAP_ID, pg_constants::XLOG_HEAP_UPDATE)
+            | (pg_constants::RM_HEAP_ID, pg_constants::XLOG_HEAP_HOT_UPDATE)
+            | (pg_constants::RM_NEON_ID, pg_constants::XLOG_NEON_HEAP_UPDATE)
+            | (pg_constants::RM_NEON_ID, pg_constants::XLOG_NEON_HEAP_HOT_UPDATE) => {
+                let f = flag_at(7);
+                let new_heap = heap_blk(0)?;
+                let old_heap = heap_blk(1).unwrap_or(new_heap);
+                let old = (f & pg_constants::XLH_UPDATE_OLD_ALL_VISIBLE_CLEARED != 0
+                    && vm_blk(3).is_none()
+                    && vm_blk(2) != Some(pg_constants::HEAPBLK_TO_MAPBLOCK(old_heap)))
+                .then_some(old_heap);
+                let new = (f & pg_constants::XLH_UPDATE_NEW_ALL_VISIBLE_CLEARED != 0
+                    && vm_blk(2).is_none())
+                .then_some(new_heap);
+                (new, old, pg_constants::VISIBILITYMAP_VALID_BITS)
+            }
+            // xl_heap_lock and xl_heap_lock_updated: flags at byte 7;
+            // xl_neon_heap_lock: byte 11 (it carries t_cid after xmax).
+            (pg_constants::RM_HEAP_ID, pg_constants::XLOG_HEAP_LOCK)
+            | (pg_constants::RM_HEAP2_ID, pg_constants::XLOG_HEAP2_LOCK_UPDATED)
+            | (pg_constants::RM_NEON_ID, pg_constants::XLOG_NEON_HEAP_LOCK) => {
+                let offset = if decoded.xl_rmid == pg_constants::RM_NEON_ID {
+                    11
+                } else {
+                    7
+                };
+                let cleared = flag_at(offset) & pg_constants::XLH_LOCK_ALL_FROZEN_CLEARED != 0;
+                let old = if cleared && vm_blk(1).is_none() {
+                    heap_blk(0)
+                } else {
+                    None
+                };
+                (None, old, pg_constants::VISIBILITYMAP_ALL_FROZEN)
+            }
+            _ => return None,
+        };
+        let (new, old) = (uncovered(new), uncovered(old));
+        (new.is_some() || old.is_some()).then_some((new, old, flags))
     }
 
     fn decode_smgr_record(
@@ -725,5 +867,166 @@ impl MetadataRecord {
         }
 
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+    use postgres_ffi::pg_constants;
+    use postgres_ffi::walrecord::{DecodedBkpBlock, DecodedWALRecord};
+    use postgres_ffi_types::forknum::{MAIN_FORKNUM, VISIBILITYMAP_FORKNUM};
+
+    use crate::models::MetadataRecord;
+
+    fn blk(block_id: u8, forknum: u8, blkno: u32) -> DecodedBkpBlock {
+        let mut b = DecodedBkpBlock::new();
+        b.block_id = block_id;
+        b.rnode_spcnode = 1663;
+        b.rnode_dbnode = 5;
+        b.rnode_relnode = 16384;
+        b.forknum = forknum;
+        b.blkno = blkno;
+        b
+    }
+
+    fn rec(rmid: u8, info: u8, main_data: &[u8], blocks: Vec<DecodedBkpBlock>) -> DecodedWALRecord {
+        DecodedWALRecord {
+            xl_xid: 0,
+            xl_info: info,
+            xl_rmid: rmid,
+            record: Bytes::copy_from_slice(main_data),
+            blocks,
+            main_data_offset: 0,
+            origin_id: 0,
+        }
+    }
+
+    fn clear(d: &DecodedWALRecord) -> Option<(Option<u32>, Option<u32>, u8)> {
+        MetadataRecord::v19_unreferenced_vm_clear(d)
+    }
+
+    const ALL: u8 = pg_constants::VISIBILITYMAP_VALID_BITS;
+
+    /// The case seen in test_pg_regress: a HOT update cleared PD_ALL_VISIBLE,
+    /// but the compute's VM bit was already clear, so no VM reference.
+    #[test]
+    fn hot_update_without_vm_ref_clears_old() {
+        let mut main = [0u8; 16];
+        main[7] = pg_constants::XLH_UPDATE_OLD_ALL_VISIBLE_CLEARED;
+        let d = rec(
+            pg_constants::RM_NEON_ID,
+            pg_constants::XLOG_NEON_HEAP_HOT_UPDATE,
+            &main,
+            vec![blk(0, MAIN_FORKNUM, 0)],
+        );
+        assert_eq!(clear(&d), Some((None, Some(0), ALL)));
+    }
+
+    #[test]
+    fn vm_ref_present_means_nothing_to_synthesize() {
+        let d = rec(
+            pg_constants::RM_HEAP_ID,
+            pg_constants::XLOG_HEAP_INSERT,
+            &[0, 0, pg_constants::XLH_INSERT_ALL_VISIBLE_CLEARED],
+            vec![blk(0, MAIN_FORKNUM, 9), blk(1, VISIBILITYMAP_FORKNUM, 0)],
+        );
+        assert_eq!(clear(&d), None);
+        let d = rec(
+            pg_constants::RM_HEAP_ID,
+            pg_constants::XLOG_HEAP_INSERT,
+            &[0, 0, pg_constants::XLH_INSERT_ALL_VISIBLE_CLEARED],
+            vec![blk(0, MAIN_FORKNUM, 9)],
+        );
+        assert_eq!(clear(&d), Some((Some(9), None, ALL)));
+        // Flag not set: nothing to clear.
+        let d = rec(
+            pg_constants::RM_HEAP_ID,
+            pg_constants::XLOG_HEAP_INSERT,
+            &[0, 0, 0],
+            vec![blk(0, MAIN_FORKNUM, 9)],
+        );
+        assert_eq!(clear(&d), None);
+    }
+
+    #[test]
+    fn delete_and_lock_offsets() {
+        let mut main = [0u8; 12];
+        main[7] = pg_constants::XLH_DELETE_ALL_VISIBLE_CLEARED;
+        let d = rec(
+            pg_constants::RM_NEON_ID,
+            pg_constants::XLOG_NEON_HEAP_DELETE,
+            &main,
+            vec![blk(0, MAIN_FORKNUM, 4)],
+        );
+        assert_eq!(clear(&d), Some((Some(4), None, ALL)));
+
+        let mut main = [0u8; 12];
+        main[11] = pg_constants::XLH_LOCK_ALL_FROZEN_CLEARED;
+        let d = rec(
+            pg_constants::RM_NEON_ID,
+            pg_constants::XLOG_NEON_HEAP_LOCK,
+            &main,
+            vec![blk(0, MAIN_FORKNUM, 2)],
+        );
+        assert_eq!(
+            clear(&d),
+            Some((None, Some(2), pg_constants::VISIBILITYMAP_ALL_FROZEN))
+        );
+        // Byte 7 of xl_neon_heap_lock is part of t_cid, not the flags.
+        let mut main = [0u8; 12];
+        main[7] = pg_constants::XLH_LOCK_ALL_FROZEN_CLEARED;
+        let d = rec(
+            pg_constants::RM_NEON_ID,
+            pg_constants::XLOG_NEON_HEAP_LOCK,
+            &main,
+            vec![blk(0, MAIN_FORKNUM, 2)],
+        );
+        assert_eq!(clear(&d), None);
+    }
+
+    #[test]
+    fn update_partially_covered() {
+        let mut main = [0u8; 16];
+        main[7] = pg_constants::XLH_UPDATE_OLD_ALL_VISIBLE_CLEARED
+            | pg_constants::XLH_UPDATE_NEW_ALL_VISIBLE_CLEARED;
+        let old = pg_constants::HEAPBLOCKS_PER_PAGE + 3;
+        // VM_NEW covers only the new page; the old page is on another VM
+        // page without a VM_OLD reference.
+        let d = rec(
+            pg_constants::RM_HEAP_ID,
+            pg_constants::XLOG_HEAP_UPDATE,
+            &main,
+            vec![
+                blk(0, MAIN_FORKNUM, 5),
+                blk(1, MAIN_FORKNUM, old),
+                blk(2, VISIBILITYMAP_FORKNUM, 0),
+            ],
+        );
+        assert_eq!(clear(&d), Some((None, Some(old), ALL)));
+        // Both heap pages on VM page 0: VM_NEW covers both.
+        let d = rec(
+            pg_constants::RM_HEAP_ID,
+            pg_constants::XLOG_HEAP_UPDATE,
+            &main,
+            vec![
+                blk(0, MAIN_FORKNUM, 5),
+                blk(1, MAIN_FORKNUM, 3),
+                blk(2, VISIBILITYMAP_FORKNUM, 0),
+            ],
+        );
+        assert_eq!(clear(&d), None);
+    }
+
+    /// COPY FREEZE always registers its VM page, so it is never synthesized.
+    #[test]
+    fn multi_insert() {
+        let d = rec(
+            pg_constants::RM_HEAP2_ID,
+            pg_constants::XLOG_HEAP2_MULTI_INSERT,
+            &[pg_constants::XLH_INSERT_ALL_VISIBLE_CLEARED, 0, 0, 0],
+            vec![blk(0, MAIN_FORKNUM, 7)],
+        );
+        assert_eq!(clear(&d), Some((Some(7), None, ALL)));
     }
 }

@@ -465,6 +465,27 @@ impl WalIngest {
             }
         }
 
+        // On PostgreSQL 19 these records come only from heap records that
+        // carry no VM block reference for the bit (see
+        // `v19_unreferenced_vm_clear`): clear it the way `heap_xlog_vm_clear()`
+        // does, which sets the page LSN only if a bit changed.
+        let v19 = modification.tline.pg_version >= PgMajorVersion::PG19;
+        let clear_record = |new_heap_blkno, old_heap_blkno| {
+            if v19 {
+                NeonWalRecord::ClearVisibilityMapFlagsV2 {
+                    new_heap_blkno,
+                    old_heap_blkno,
+                    flags,
+                }
+            } else {
+                NeonWalRecord::ClearVisibilityMapFlags {
+                    new_heap_blkno,
+                    old_heap_blkno,
+                    flags,
+                }
+            }
+        };
+
         if new_vm_blk.is_none() && old_vm_blk.is_none() {
             return Ok(());
         } else if new_vm_blk == old_vm_blk {
@@ -474,11 +495,7 @@ impl WalIngest {
                 modification,
                 vm_rel,
                 new_vm_blk.unwrap(),
-                NeonWalRecord::ClearVisibilityMapFlags {
-                    new_heap_blkno,
-                    old_heap_blkno,
-                    flags,
-                },
+                clear_record(new_heap_blkno, old_heap_blkno),
                 ctx,
             )
             .await?;
@@ -489,11 +506,7 @@ impl WalIngest {
                     modification,
                     vm_rel,
                     new_vm_blk,
-                    NeonWalRecord::ClearVisibilityMapFlags {
-                        new_heap_blkno,
-                        old_heap_blkno: None,
-                        flags,
-                    },
+                    clear_record(new_heap_blkno, None),
                     ctx,
                 )
                 .await?;
@@ -503,11 +516,7 @@ impl WalIngest {
                     modification,
                     vm_rel,
                     old_vm_blk,
-                    NeonWalRecord::ClearVisibilityMapFlags {
-                        new_heap_blkno: None,
-                        old_heap_blkno,
-                        flags,
-                    },
+                    clear_record(None, old_heap_blkno),
                     ctx,
                 )
                 .await?;
