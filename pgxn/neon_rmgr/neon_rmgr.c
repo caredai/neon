@@ -31,6 +31,37 @@ static void redo_neon_heap_update(XLogReaderState *record, bool hot_update);
 static void redo_neon_heap_lock(XLogReaderState *record);
 static void redo_neon_heap_multi_insert(XLogReaderState *record);
 
+#if PG_MAJORVERSION_NUM >= 19
+/*
+ * PostgreSQL 19 registers the visibility map page as a block reference of the
+ * heap record (HEAP_*_BLKREF_VM) and replays it through the normal redo
+ * routines, so an FPI of the VM page is restored. This is a copy of the static
+ * heap_xlog_vm_clear() in heapam_xlog.c.
+ */
+static void
+neon_heap_xlog_vm_clear(XLogReaderState *record, RelFileLocator target_locator,
+						BlockNumber heap_blkno, uint8 wal_vm_block_id, uint8 flags)
+{
+	XLogRecPtr	lsn = record->EndRecPtr;
+	Relation	reln = CreateFakeRelcacheEntry(target_locator);
+	Buffer		vmbuffer = InvalidBuffer;
+
+	if (XLogRecHasBlockRef(record, wal_vm_block_id))
+	{
+		if (XLogReadBufferForRedo(record, wal_vm_block_id,
+								  &vmbuffer) == BLK_NEEDS_REDO)
+		{
+			if (visibilitymap_clear(reln, heap_blkno, vmbuffer, flags))
+				PageSetLSN(BufferGetPage(vmbuffer), lsn);
+		}
+		if (BufferIsValid(vmbuffer))
+			UnlockReleaseBuffer(vmbuffer);
+	}
+
+	FreeFakeRelcacheEntry(reln);
+}
+#endif
+
 static const RmgrData NeonRmgr = {
 	.rm_name = "neon",
 	.rm_redo = neon_rm_redo,
@@ -235,6 +266,10 @@ redo_neon_heap_insert(XLogReaderState *record)
 	 * already up-to-date.
 	 */
 	if (xlrec->flags & XLH_INSERT_ALL_VISIBLE_CLEARED)
+#if PG_MAJORVERSION_NUM >= 19
+		neon_heap_xlog_vm_clear(record, target_locator, blkno,
+								HEAP_INSERT_BLKREF_VM, VISIBILITYMAP_VALID_BITS);
+#else
 	{
 		Relation	reln = CreateFakeRelcacheEntry(target_locator);
 		Buffer		vmbuffer = InvalidBuffer;
@@ -244,6 +279,7 @@ redo_neon_heap_insert(XLogReaderState *record)
 		ReleaseBuffer(vmbuffer);
 		FreeFakeRelcacheEntry(reln);
 	}
+#endif
 
 	/*
 	 * If we inserted the first and only tuple on the page, re-initialize the
@@ -295,6 +331,16 @@ redo_neon_heap_insert(XLogReaderState *record)
 
 		freespace = PageGetHeapFreeSpace(page); /* needed to update FSM below */
 
+#if PG_MAJORVERSION_NUM >= 19
+		/*
+		 * Set the page prunable to trigger on-access pruning later, which may
+		 * set the page all-visible in the VM. See comments in heap_insert().
+		 */
+		if (TransactionIdIsNormal(XLogRecGetXid(record)) &&
+			!HeapTupleHeaderXminFrozen(htup))
+			PageSetPrunable(page, XLogRecGetXid(record));
+#endif
+
 		PageSetLSN(page, lsn);
 
 		if (xlrec->flags & XLH_INSERT_ALL_VISIBLE_CLEARED)
@@ -344,6 +390,10 @@ redo_neon_heap_delete(XLogReaderState *record)
 	 * already up-to-date.
 	 */
 	if (xlrec->flags & XLH_DELETE_ALL_VISIBLE_CLEARED)
+#if PG_MAJORVERSION_NUM >= 19
+		neon_heap_xlog_vm_clear(record, target_locator, blkno,
+								HEAP_DELETE_BLKREF_VM, VISIBILITYMAP_VALID_BITS);
+#else
 	{
 		Relation	reln = CreateFakeRelcacheEntry(target_locator);
 		Buffer		vmbuffer = InvalidBuffer;
@@ -353,6 +403,7 @@ redo_neon_heap_delete(XLogReaderState *record)
 		ReleaseBuffer(vmbuffer);
 		FreeFakeRelcacheEntry(reln);
 	}
+#endif
 
 	if (XLogReadBufferForRedo(record, 0, &buffer) == BLK_NEEDS_REDO)
 	{
@@ -444,6 +495,64 @@ redo_neon_heap_update(XLogReaderState *record, bool hot_update)
 	 * The visibility map may need to be fixed even if the heap page is
 	 * already up-to-date.
 	 */
+#if PG_MAJORVERSION_NUM >= 19
+	{
+		bool		has_vm_old = XLogRecHasBlockRef(record, HEAP_UPDATE_BLKREF_VM_OLD);
+		bool		has_vm_new = XLogRecHasBlockRef(record, HEAP_UPDATE_BLKREF_VM_NEW);
+		Relation	reln = NULL;
+
+		if (has_vm_new || has_vm_old)
+			reln = CreateFakeRelcacheEntry(rlocator);
+
+		if (has_vm_new)
+		{
+			Buffer		vmbuffer_new = InvalidBuffer;
+
+			Assert(xlrec->flags & XLH_UPDATE_NEW_ALL_VISIBLE_CLEARED);
+
+			if (XLogReadBufferForRedo(record, HEAP_UPDATE_BLKREF_VM_NEW,
+									  &vmbuffer_new) == BLK_NEEDS_REDO)
+			{
+				/*
+				 * One VM page for both heap pages is registered as VM_NEW.
+				 * Check that oldblk's bits really are on it: VM_OLD is also
+				 * omitted when its bit was already clear.
+				 */
+				if (xlrec->flags & XLH_UPDATE_OLD_ALL_VISIBLE_CLEARED &&
+					visibilitymap_pin_ok(oldblk, vmbuffer_new))
+				{
+					if (visibilitymap_clear(reln, oldblk, vmbuffer_new,
+											VISIBILITYMAP_VALID_BITS))
+						PageSetLSN(BufferGetPage(vmbuffer_new), lsn);
+				}
+				if (visibilitymap_clear(reln, newblk, vmbuffer_new,
+										VISIBILITYMAP_VALID_BITS))
+					PageSetLSN(BufferGetPage(vmbuffer_new), lsn);
+			}
+			if (BufferIsValid(vmbuffer_new))
+				UnlockReleaseBuffer(vmbuffer_new);
+		}
+		if (has_vm_old)
+		{
+			Buffer		vmbuffer_old = InvalidBuffer;
+
+			Assert(xlrec->flags & XLH_UPDATE_OLD_ALL_VISIBLE_CLEARED);
+
+			if (XLogReadBufferForRedo(record, HEAP_UPDATE_BLKREF_VM_OLD,
+									  &vmbuffer_old) == BLK_NEEDS_REDO)
+			{
+				if (visibilitymap_clear(reln, oldblk, vmbuffer_old,
+										VISIBILITYMAP_VALID_BITS))
+					PageSetLSN(BufferGetPage(vmbuffer_old), lsn);
+			}
+			if (BufferIsValid(vmbuffer_old))
+				UnlockReleaseBuffer(vmbuffer_old);
+		}
+
+		if (reln)
+			FreeFakeRelcacheEntry(reln);
+	}
+#else
 	if (xlrec->flags & XLH_UPDATE_OLD_ALL_VISIBLE_CLEARED)
 	{
 		Relation	reln = CreateFakeRelcacheEntry(rlocator);
@@ -454,6 +563,7 @@ redo_neon_heap_update(XLogReaderState *record, bool hot_update)
 		ReleaseBuffer(vmbuffer);
 		FreeFakeRelcacheEntry(reln);
 	}
+#endif
 
 	/*
 	 * In normal operation, it is important to lock the two pages in
@@ -528,6 +638,7 @@ redo_neon_heap_update(XLogReaderState *record, bool hot_update)
 	 * The visibility map may need to be fixed even if the heap page is
 	 * already up-to-date.
 	 */
+#if PG_MAJORVERSION_NUM < 19
 	if (xlrec->flags & XLH_UPDATE_NEW_ALL_VISIBLE_CLEARED)
 	{
 		Relation	reln = CreateFakeRelcacheEntry(rlocator);
@@ -538,6 +649,7 @@ redo_neon_heap_update(XLogReaderState *record, bool hot_update)
 		ReleaseBuffer(vmbuffer);
 		FreeFakeRelcacheEntry(reln);
 	}
+#endif
 
 	/* Deal with new tuple */
 	if (newaction == BLK_NEEDS_REDO)
@@ -640,6 +752,10 @@ redo_neon_heap_update(XLogReaderState *record, bool hot_update)
 		freespace = PageGetHeapFreeSpace(page); /* needed to update FSM below */
 
 		PageSetLSN(page, lsn);
+#if PG_MAJORVERSION_NUM >= 19
+		/* See heap_insert() for why we set pd_prune_xid on insert */
+		PageSetPrunable(page, XLogRecGetXid(record));
+#endif
 		MarkBufferDirty(nbuffer);
 	}
 
@@ -685,8 +801,13 @@ redo_neon_heap_lock(XLogReaderState *record)
 	if (xlrec->flags & XLH_LOCK_ALL_FROZEN_CLEARED)
 	{
 		RelFileLocator rlocator;
-		Buffer		vmbuffer = InvalidBuffer;
 		BlockNumber block;
+#if PG_MAJORVERSION_NUM >= 19
+		XLogRecGetBlockTag(record, HEAP_LOCK_BLKREF_HEAP, &rlocator, NULL, &block);
+		neon_heap_xlog_vm_clear(record, rlocator, block,
+								HEAP_LOCK_BLKREF_VM, VISIBILITYMAP_ALL_FROZEN);
+#else
+		Buffer		vmbuffer = InvalidBuffer;
 		Relation	reln;
 
 		XLogRecGetBlockTag(record, 0, &rlocator, NULL, &block);
@@ -697,6 +818,7 @@ redo_neon_heap_lock(XLogReaderState *record)
 
 		ReleaseBuffer(vmbuffer);
 		FreeFakeRelcacheEntry(reln);
+#endif
 	}
 
 	if (XLogReadBufferForRedo(record, 0, &buffer) == BLK_NEEDS_REDO)
@@ -758,6 +880,10 @@ redo_neon_heap_multi_insert(XLogReaderState *record)
 	int			i;
 	bool		isinit = (XLogRecGetInfo(record) & XLOG_HEAP_INIT_PAGE) != 0;
 	XLogRedoAction action;
+#if PG_MAJORVERSION_NUM >= 19
+	bool		inserted_tuples_frozen = false;
+	Buffer		vmbuffer = InvalidBuffer;
+#endif
 
 	/*
 	 * Insertion doesn't overwrite MVCC data, so no conflict processing is
@@ -776,6 +902,10 @@ redo_neon_heap_multi_insert(XLogReaderState *record)
 	 * already up-to-date.
 	 */
 	if (xlrec->flags & XLH_INSERT_ALL_VISIBLE_CLEARED)
+#if PG_MAJORVERSION_NUM >= 19
+		neon_heap_xlog_vm_clear(record, rlocator, blkno,
+								HEAP_MULTI_INSERT_BLKREF_VM, VISIBILITYMAP_VALID_BITS);
+#else
 	{
 		Relation	reln = CreateFakeRelcacheEntry(rlocator);
 		Buffer		vmbuffer = InvalidBuffer;
@@ -785,6 +915,7 @@ redo_neon_heap_multi_insert(XLogReaderState *record)
 		ReleaseBuffer(vmbuffer);
 		FreeFakeRelcacheEntry(reln);
 	}
+#endif
 
 	if (isinit)
 	{
@@ -846,6 +977,12 @@ redo_neon_heap_multi_insert(XLogReaderState *record)
 			ItemPointerSetBlockNumber(&htup->t_ctid, blkno);
 			ItemPointerSetOffsetNumber(&htup->t_ctid, offnum);
 
+#if PG_MAJORVERSION_NUM >= 19
+			/* If one inserted tuple was frozen, they all were */
+			if (i == 0)
+				inserted_tuples_frozen = HeapTupleHeaderXminFrozen(htup);
+#endif
+
 			offnum = PageAddItem(page, (void *) htup, newlen, offnum, true, true);
 			if (offnum == InvalidOffsetNumber)
 				elog(PANIC, "neon_rm_redo: failed to add tuple");
@@ -860,12 +997,76 @@ redo_neon_heap_multi_insert(XLogReaderState *record)
 		if (xlrec->flags & XLH_INSERT_ALL_VISIBLE_CLEARED)
 			PageClearAllVisible(page);
 
+#if PG_MAJORVERSION_NUM >= 19
+		/*
+		 * XLH_INSERT_ALL_FROZEN_SET implies that all tuples are visible, so
+		 * set PD_ALL_VISIBLE and clear pd_prune_xid. Otherwise, unless the
+		 * tuples are frozen, set pd_prune_xid for on-access pruning.
+		 */
+		if (xlrec->flags & XLH_INSERT_ALL_FROZEN_SET)
+		{
+			PageSetAllVisible(page);
+			PageClearPrunable(page);
+		}
+		else if (!inserted_tuples_frozen)
+			PageSetPrunable(page, XLogRecGetXid(record));
+#else
 		/* XLH_INSERT_ALL_FROZEN_SET implies that all tuples are visible */
 		if (xlrec->flags & XLH_INSERT_ALL_FROZEN_SET)
 			PageSetAllVisible(page);
+#endif
 
 		MarkBufferDirty(buffer);
 	}
+#if PG_MAJORVERSION_NUM >= 19
+	if (BufferIsValid(buffer))
+	{
+		/*
+		 * As heap_xlog_multi_insert(): update the FSM when setting the page
+		 * all-frozen, or when the page is running low on free space.
+		 */
+		bool		update_fsm = false;
+
+		if (xlrec->flags & XLH_INSERT_ALL_FROZEN_SET ||
+			action == BLK_NEEDS_REDO)
+		{
+			freespace = PageGetHeapFreeSpace(BufferGetPage(buffer));
+			if (xlrec->flags & XLH_INSERT_ALL_FROZEN_SET ||
+				freespace < BLCKSZ / 5)
+				update_fsm = true;
+		}
+
+		UnlockReleaseBuffer(buffer);
+
+		if (update_fsm && !am_wal_redo_postgres)
+			XLogRecordPageWithFreeSpace(rlocator, blkno, freespace);
+	}
+
+	/*
+	 * COPY FREEZE sets the VM bits through block ref 1 of this record (PG 19
+	 * has no separate XLOG_HEAP2_VISIBLE). The heap page is replayed first, so
+	 * a VM bit is never set while PD_ALL_VISIBLE is clear.
+	 */
+	if ((xlrec->flags & XLH_INSERT_ALL_FROZEN_SET) &&
+		XLogReadBufferForRedoExtended(record, HEAP_MULTI_INSERT_BLKREF_VM,
+									  RBM_ZERO_ON_ERROR, false,
+									  &vmbuffer) == BLK_NEEDS_REDO)
+	{
+		Page		vmpage = BufferGetPage(vmbuffer);
+		uint8		vmflags = VISIBILITYMAP_ALL_VISIBLE |
+			VISIBILITYMAP_ALL_FROZEN;
+
+		/* initialize the page if it was read as zeros */
+		if (PageIsNew(vmpage))
+			PageInit(vmpage, BLCKSZ, 0);
+
+		if (visibilitymap_set(blkno, vmbuffer, vmflags, rlocator) != vmflags)
+			PageSetLSN(vmpage, lsn);
+	}
+
+	if (BufferIsValid(vmbuffer))
+		UnlockReleaseBuffer(vmbuffer);
+#else
 	if (BufferIsValid(buffer))
 		UnlockReleaseBuffer(buffer);
 
@@ -880,6 +1081,7 @@ redo_neon_heap_multi_insert(XLogReaderState *record)
 	 */
 	if (action == BLK_NEEDS_REDO && freespace < BLCKSZ / 5)
 		XLogRecordPageWithFreeSpace(rlocator, blkno, freespace);
+#endif
 }
 
 #else
