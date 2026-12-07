@@ -59,6 +59,7 @@ macro_rules! postgres_ffi {
 macro_rules! for_all_postgres_versions {
     ($macro:tt) => {
         $macro!(v17);
+        $macro!(v19);
     };
 }
 
@@ -91,6 +92,7 @@ macro_rules! dispatch_pgversion {
             default = $invalid_pgver_handling,
             pgversions = [
                 $crate::PgMajorVersion::PG17 => v17,
+                $crate::PgMajorVersion::PG19 => v19,
             ]
         )
     };
@@ -120,6 +122,7 @@ macro_rules! enum_pgversion_dispatch {
             code = $code,
             pgversions = [
                 V17 : v17,
+                V19 : v19,
             ]
         )
     };
@@ -147,6 +150,7 @@ macro_rules! enum_pgversion {
             typ = $t,
             pgversions = [
                 V17 : v17,
+                V19 : v19,
             ]
         }
     };
@@ -157,6 +161,7 @@ macro_rules! enum_pgversion {
             typ = $t,
             pgversions = [
                 V17 : v17,
+                V19 : v19,
             ]
         }
     };

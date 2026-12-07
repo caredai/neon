@@ -64,8 +64,11 @@ impl CheckPoint {
         enum_pgversion_dispatch!(self, CheckPoint, cp, { cp.update_next_xid(xid) })
     }
 
-    pub fn update_next_multixid(&mut self, multi_xid: u32, multi_offset: u32) -> bool {
+    /// `multi_offset` is a u64 because `MultiXactOffset` is 64-bit from PG 19 on.
+    pub fn update_next_multixid(&mut self, multi_xid: u32, multi_offset: u64) -> bool {
         enum_pgversion_dispatch!(self, CheckPoint, cp, {
+            let multi_offset = pgv::bindings::MultiXactOffset::try_from(multi_offset)
+                .expect("multixact offset does not fit this PostgreSQL version");
             cp.update_next_multixid(multi_xid, multi_offset)
         })
     }
@@ -1087,7 +1090,7 @@ impl WalIngest {
 
         if self
             .checkpoint
-            .update_next_multixid(next_multi_xid, next_offset)
+            .update_next_multixid(next_multi_xid, next_offset.into())
         {
             self.checkpoint_modified = true;
         }

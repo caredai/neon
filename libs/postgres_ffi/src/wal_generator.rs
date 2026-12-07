@@ -4,9 +4,11 @@ use bytes::{Bytes, BytesMut};
 use crc32c::crc32c_append;
 use utils::lsn::Lsn;
 
-use super::bindings::{RmgrId, XLogLongPageHeaderData, XLogPageHeaderData, XLOG_PAGE_MAGIC};
+use super::bindings::{
+    RmgrId, XLogLongPageHeaderData, XLogPageHeaderData, WAL_GENERATOR_XLP_INFO, XLOG_PAGE_MAGIC,
+};
 use super::xlog_utils::{
-    XlLogicalMessage, XLOG_RECORD_CRC_OFFS, XLOG_SIZE_OF_XLOG_RECORD, XLP_BKP_REMOVABLE,
+    XlLogicalMessage, XLOG_RECORD_CRC_OFFS, XLOG_SIZE_OF_XLOG_RECORD,
     XLP_FIRST_IS_CONTRECORD,
 };
 use super::XLogRecord;
@@ -141,7 +143,7 @@ impl<R: RecordGenerator> WalGenerator<R> {
             if lsn.block_offset() == 0 {
                 let mut page_header = XLogPageHeaderData {
                     xlp_magic: XLOG_PAGE_MAGIC as u16,
-                    xlp_info: XLP_BKP_REMOVABLE,
+                    xlp_info: WAL_GENERATOR_XLP_INFO,
                     xlp_tli: Self::TIMELINE_ID,
                     xlp_pageaddr: lsn.0,
                     xlp_rem_len: 0,

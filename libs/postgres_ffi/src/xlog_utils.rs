@@ -11,7 +11,7 @@ use super::super::waldecoder::WalStreamDecoder;
 use super::bindings::{
     CheckPoint, ControlFileData, DBState_DB_SHUTDOWNED, FullTransactionId, TimeLineID,
     XLogLongPageHeaderData, XLogPageHeaderData, XLogRecPtr, XLogRecord, XLogSegNo, XLOG_PAGE_MAGIC,
-    MY_PGVERSION
+    MY_PGVERSION, MultiXactOffset, multixact_offset_follows,
 };
 use postgres_ffi_types::TimestampTz;
 use super::wal_generator::LogicalMessageGenerator;
@@ -409,7 +409,7 @@ impl CheckPoint {
     /// MultiXactAdvanceNextMXact() logic in PostgreSQL's xlog_redo() function.
     ///
     /// Returns 'true' if the Checkpoint was updated.
-    pub fn update_next_multixid(&mut self, multi_xid: u32, multi_offset: u32) -> bool {
+    pub fn update_next_multixid(&mut self, multi_xid: u32, multi_offset: MultiXactOffset) -> bool {
         let mut modified = false;
 
         if multi_xid.wrapping_sub(self.nextMulti) as i32 > 0 {
@@ -417,7 +417,7 @@ impl CheckPoint {
             modified = true;
         }
 
-        if multi_offset.wrapping_sub(self.nextMultiOffset) as i32 > 0 {
+        if multixact_offset_follows(multi_offset, self.nextMultiOffset) {
             self.nextMultiOffset = multi_offset;
             modified = true;
         }

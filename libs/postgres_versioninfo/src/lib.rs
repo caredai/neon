@@ -9,6 +9,7 @@ use std::str::FromStr;
 #[repr(u32)]
 pub enum PgMajorVersion {
     PG17 = 17,
+    PG19 = 19,
     // !!! When you add a new PgMajorVersion, don't forget to update PgMajorVersion::ALL
 }
 
@@ -65,6 +66,7 @@ impl PgMajorVersion {
     pub const fn major_version_num(&self) -> u32 {
         match self {
             PgMajorVersion::PG17 => 17,
+            PgMajorVersion::PG19 => 19,
         }
     }
 
@@ -75,6 +77,7 @@ impl PgMajorVersion {
     pub fn versionfile_string(&self) -> &'static str {
         match self {
             PgMajorVersion::PG17 => "17\x0A",
+            PgMajorVersion::PG19 => "19\x0A",
         }
     }
 
@@ -85,20 +88,20 @@ impl PgMajorVersion {
     pub fn v_str(&self) -> String {
         match self {
             PgMajorVersion::PG17 => "v17",
+            PgMajorVersion::PG19 => "v19",
         }
         .to_string()
     }
 
     /// All currently supported major versions of PostgreSQL.
-    pub const ALL: &'static [PgMajorVersion] = &[
-        PgMajorVersion::PG17,
-    ];
+    pub const ALL: &'static [PgMajorVersion] = &[PgMajorVersion::PG17, PgMajorVersion::PG19];
 }
 
 impl Display for PgMajorVersion {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             PgMajorVersion::PG17 => "PgMajorVersion::PG17",
+            PgMajorVersion::PG19 => "PgMajorVersion::PG19",
         })
     }
 }
@@ -119,6 +122,7 @@ impl TryFrom<PgVersionId> for PgMajorVersion {
     fn try_from(value: PgVersionId) -> Result<Self, Self::Error> {
         Ok(match value.0 / 10000 {
             17 => PgMajorVersion::PG17,
+            19 => PgMajorVersion::PG19,
             _ => return Err(InvalidPgVersion(value.0)),
         })
     }
@@ -145,6 +149,7 @@ impl FromStr for PgMajorVersion {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(match s {
             "17" => PgMajorVersion::PG17,
+            "19" => PgMajorVersion::PG19,
             _ => return Err(PgMajorVersionParseError(s.to_string())),
         })
     }

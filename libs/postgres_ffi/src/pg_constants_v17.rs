@@ -57,3 +57,12 @@ pub const XLOG_HEAP2_PRUNE_VACUUM_CLEANUP: u8 = 0x30;
 
 pub const XLOG_OVERWRITE_CONTRECORD: u8 = 0xD0;
 pub const XLOG_CHECKPOINT_REDO: u8 = 0xE0;
+
+/// `MultiXactOffset` is 32-bit and wraps around, so "follows" is a modular
+/// comparison (`MultiXactAdvanceNextMXact`).
+pub fn multixact_offset_follows(a: MultiXactOffset, b: MultiXactOffset) -> bool {
+    a.wrapping_sub(b) as i32 > 0
+}
+
+/// `xlp_info` of the pages that `wal_generator` writes: `XLP_BKP_REMOVABLE`.
+pub const WAL_GENERATOR_XLP_INFO: u16 = 0x0004;

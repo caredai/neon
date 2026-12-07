@@ -272,6 +272,11 @@ impl MetadataRecord {
                     anyhow::bail!("Unknown RMGR {} for Heap decoding", decoded.xl_rmid);
                 }
             }
+            // PG 19 registers the visibility-map page as a block reference of
+            // the heap record, so the VM change reaches the VM key through the
+            // generic block-reference path. Synthesizing ClearVmBits as well
+            // would clear the bits twice (pg19-wal-format §4.2, §4.3 item 4).
+            PgMajorVersion::PG19 => {}
         }
 
         if new_heap_blkno.is_some() || old_heap_blkno.is_some() {
@@ -372,6 +377,11 @@ impl MetadataRecord {
                     info => anyhow::bail!("Unknown WAL record type for Neon RMGR: {}", info),
                 }
             }
+            // PG 19 registers the visibility-map page as a block reference of
+            // the heap record, so the VM change reaches the VM key through the
+            // generic block-reference path. Synthesizing ClearVmBits as well
+            // would clear the bits twice (pg19-wal-format §4.2, §4.3 item 4).
+            PgMajorVersion::PG19 => {}
         }
 
         if new_heap_blkno.is_some() || old_heap_blkno.is_some() {
@@ -431,7 +441,8 @@ impl MetadataRecord {
         tracing::debug!(%info, %pg_version, "handle RM_DBASE_ID");
 
         match pg_version {
-            PgMajorVersion::PG17 => {
+            // The dbase info codes and record layouts are the same on v19.
+            PgMajorVersion::PG17 | PgMajorVersion::PG19 => {
                 if info == postgres_ffi::v17::bindings::XLOG_DBASE_CREATE_WAL_LOG {
                     tracing::debug!("XLOG_DBASE_CREATE_WAL_LOG: noop");
                 } else if info == postgres_ffi::v17::bindings::XLOG_DBASE_CREATE_FILE_COPY {

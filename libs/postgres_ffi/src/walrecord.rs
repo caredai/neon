@@ -205,6 +205,7 @@ impl DecodedWALRecord {
             let info = self.xl_info & pg_constants::XLR_RMGR_INFO_MASK;
             match pg_version {
                 PgMajorVersion::PG17 => info == crate::v17::bindings::XLOG_DBASE_CREATE_FILE_COPY,
+                PgMajorVersion::PG19 => info == crate::v19::bindings::XLOG_DBASE_CREATE_FILE_COPY,
             }
         } else {
             false

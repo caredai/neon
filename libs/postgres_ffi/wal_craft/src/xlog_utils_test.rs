@@ -209,6 +209,9 @@ pub fn test_update_next_xid() {
 pub fn test_update_next_multixid() {
     let checkpoint_buf = [0u8; size_of::<CheckPoint>()];
     let mut checkpoint = CheckPoint::decode(&checkpoint_buf).unwrap();
+    // MultiXactOffset is 32-bit and wraps around before PG 19; from PG 19 on it
+    // is 64-bit and never wraps, so a smaller offset is never an advance.
+    let offsets_wrap = MY_PGVERSION < postgres_ffi::PgMajorVersion::PG19;
 
     // simple case
     checkpoint.nextMulti = 20;
@@ -232,7 +235,10 @@ pub fn test_update_next_multixid() {
     // Wraparound
     checkpoint.update_next_multixid(1, 900);
     assert_eq!(checkpoint.nextMulti, 1);
-    assert_eq!(checkpoint.nextMultiOffset, 900);
+    assert_eq!(
+        checkpoint.nextMultiOffset,
+        if offsets_wrap { 900 } else { 0xfffe00ff }
+    );
 
     // Wraparound nextMulti to 0.
     //
@@ -249,7 +255,19 @@ pub fn test_update_next_multixid() {
     // Wraparound nextMultiOffset to 0
     checkpoint.update_next_multixid(0, 0);
     assert_eq!(checkpoint.nextMulti, 0);
-    assert_eq!(checkpoint.nextMultiOffset, 0);
+    assert_eq!(
+        checkpoint.nextMultiOffset,
+        if offsets_wrap { 0 } else { 0xfffe00ff }
+    );
+
+    // A 64-bit offset beyond u32::MAX (PG 19 and later; the conversion cannot
+    // fail there, hence the allow)
+    #[allow(irrefutable_let_patterns)]
+    if let Ok(big) = MultiXactOffset::try_from(0x1_0000_00ffu64) {
+        checkpoint.nextMultiOffset = 0xfffe0000;
+        checkpoint.update_next_multixid(0, big);
+        assert_eq!(checkpoint.nextMultiOffset, big);
+    }
 }
 
 #[test]
