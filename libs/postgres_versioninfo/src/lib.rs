@@ -23,7 +23,7 @@ impl PgVersionId {
     pub fn from_full_pg_version(version: u32) -> PgVersionId {
         match version {
             0 => PgVersionId(version), // unknown version
-            170000..180000 => PgVersionId(version),
+            170000..180000 | 190000..200000 => PgVersionId(version),
             _ => panic!("Invalid full PostgreSQL version ID {version}"),
         }
     }

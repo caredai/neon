@@ -5,7 +5,14 @@ ROOT_PROJECT_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 POSTGRES_INSTALL_DIR ?= $(ROOT_PROJECT_DIR)/pg_install
 
 # Supported PostgreSQL versions
-POSTGRES_VERSIONS = v17
+POSTGRES_VERSIONS = v19 v17
+
+# The PostgreSQL version that walproposer-lib (linked into the safekeeper
+# simulator through libs/walproposer) and neon-pgindent are built against.
+# libs/walproposer/build.rs reads the same variable from the environment.
+WALPROPOSER_PG_VERSION ?= v17
+export WALPROPOSER_PG_VERSION
+PGINDENT_PG_VERSION ?= $(WALPROPOSER_PG_VERSION)
 
 # CARGO_BUILD_FLAGS: Extra flags to pass to `cargo build`. `--locked`
 # and `--features testing` are popular examples.
@@ -142,14 +149,14 @@ neon-pg-ext-%: postgres-install-% cargo-target-dir
 # they depend on openssl and other libraries that are not included in our
 # Rust build.
 .PHONY: walproposer-lib
-walproposer-lib: neon-pg-ext-v17
+walproposer-lib: neon-pg-ext-$(WALPROPOSER_PG_VERSION)
 	+@echo "Compiling walproposer-lib"
 	mkdir -p $(BUILD_DIR)/walproposer-lib
-	$(MAKE) PG_CONFIG=$(POSTGRES_INSTALL_DIR)/v17/bin/pg_config COPT='$(COPT)' \
+	$(MAKE) PG_CONFIG=$(POSTGRES_INSTALL_DIR)/$(WALPROPOSER_PG_VERSION)/bin/pg_config COPT='$(COPT)' \
 		-C $(BUILD_DIR)/walproposer-lib \
 		-f $(ROOT_PROJECT_DIR)/pgxn/neon/Makefile walproposer-lib
-	cp $(POSTGRES_INSTALL_DIR)/v17/lib/libpgport.a $(BUILD_DIR)/walproposer-lib
-	cp $(POSTGRES_INSTALL_DIR)/v17/lib/libpgcommon.a $(BUILD_DIR)/walproposer-lib
+	cp $(POSTGRES_INSTALL_DIR)/$(WALPROPOSER_PG_VERSION)/lib/libpgport.a $(BUILD_DIR)/walproposer-lib
+	cp $(POSTGRES_INSTALL_DIR)/$(WALPROPOSER_PG_VERSION)/lib/libpgcommon.a $(BUILD_DIR)/walproposer-lib
 	$(AR) d $(BUILD_DIR)/walproposer-lib/libpgport.a \
 		pg_strong_random.o
 	$(AR) d $(BUILD_DIR)/walproposer-lib/libpgcommon.a \
@@ -207,12 +214,12 @@ postgres-%-pgindent: postgres-%-pg-bsd-indent postgres-%-typedefs.list
 
 # Indent pxgn/neon.
 .PHONY: neon-pgindent
-neon-pgindent: postgres-v17-pg-bsd-indent neon-pg-ext-v17
-	$(MAKE) PG_CONFIG=$(POSTGRES_INSTALL_DIR)/v17/bin/pg_config COPT='$(COPT)' \
-		FIND_TYPEDEF=$(ROOT_PROJECT_DIR)/vendor/postgres-v17/src/tools/find_typedef \
-		INDENT=$(BUILD_DIR)/v17/src/tools/pg_bsd_indent/pg_bsd_indent \
-		PGINDENT_SCRIPT=$(ROOT_PROJECT_DIR)/vendor/postgres-v17/src/tools/pgindent/pgindent \
-		-C $(BUILD_DIR)/pgxn-v17/neon \
+neon-pgindent: postgres-$(PGINDENT_PG_VERSION)-pg-bsd-indent neon-pg-ext-$(PGINDENT_PG_VERSION)
+	$(MAKE) PG_CONFIG=$(POSTGRES_INSTALL_DIR)/$(PGINDENT_PG_VERSION)/bin/pg_config COPT='$(COPT)' \
+		FIND_TYPEDEF=$(ROOT_PROJECT_DIR)/vendor/postgres-$(PGINDENT_PG_VERSION)/src/tools/find_typedef \
+		INDENT=$(BUILD_DIR)/$(PGINDENT_PG_VERSION)/src/tools/pg_bsd_indent/pg_bsd_indent \
+		PGINDENT_SCRIPT=$(ROOT_PROJECT_DIR)/vendor/postgres-$(PGINDENT_PG_VERSION)/src/tools/pgindent/pgindent \
+		-C $(BUILD_DIR)/pgxn-$(PGINDENT_PG_VERSION)/neon \
 		-f $(ROOT_PROJECT_DIR)/pgxn/neon/Makefile pgindent
 
 

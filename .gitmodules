@@ -1,4 +1,8 @@
 [submodule "vendor/postgres-v17"]
 	path = vendor/postgres-v17
-	url = ../postgres.git
+	url = ../neon-postgres.git
 	branch = REL_17_STABLE_neon
+[submodule "vendor/postgres-v19"]
+	path = vendor/postgres-v19
+	url = ../neon-postgres.git
+	branch = REL_19_STABLE_neon

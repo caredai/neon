@@ -7,11 +7,16 @@ use std::process::Command;
 
 use anyhow::{Context, anyhow};
 
-const WALPROPOSER_PG_VERSION: &str = "v17";
+/// The PostgreSQL version that `walproposer-lib` was built against, as set by
+/// the top-level Makefile (`WALPROPOSER_PG_VERSION`). Defaults to v17.
+const DEFAULT_WALPROPOSER_PG_VERSION: &str = "v17";
 
 fn main() -> anyhow::Result<()> {
     // Tell cargo to invalidate the built crate whenever the wrapper changes
     println!("cargo:rerun-if-changed=bindgen_deps.h");
+    println!("cargo:rerun-if-env-changed=WALPROPOSER_PG_VERSION");
+    let walproposer_pg_version = env::var("WALPROPOSER_PG_VERSION")
+        .unwrap_or_else(|_| DEFAULT_WALPROPOSER_PG_VERSION.to_string());
 
     let root_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
 
@@ -43,7 +48,7 @@ fn main() -> anyhow::Result<()> {
     println!("cargo:rerun-if-changed={walproposer_lib_search_str}/libwalproposer.a");
 
     let pg_config_bin = pg_install_abs
-        .join(WALPROPOSER_PG_VERSION)
+        .join(&walproposer_pg_version)
         .join("bin")
         .join("pg_config");
     let inc_server_path: String = if pg_config_bin.exists() {
@@ -62,7 +67,7 @@ fn main() -> anyhow::Result<()> {
             .into()
     } else {
         let server_path = pg_install_abs
-            .join(WALPROPOSER_PG_VERSION)
+            .join(&walproposer_pg_version)
             .join("include")
             .join("postgresql")
             .join("server")
