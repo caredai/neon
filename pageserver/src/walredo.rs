@@ -653,7 +653,22 @@ mod tests {
 
     #[tokio::test]
     async fn short_v17_redo() {
-        let expected = std::fs::read("test_data/short_v17_redo/page").unwrap();
+        short_redo(PgMajorVersion::PG17).await;
+    }
+
+    /// The v19 page also checks `pd_prune_xid`, which PG 19's heap redo
+    /// maintains and `neon_rmgr` must copy.
+    #[tokio::test]
+    async fn short_v19_redo() {
+        short_redo(PgMajorVersion::PG19).await;
+    }
+
+    async fn short_redo(pg_version: PgMajorVersion) {
+        let expected = std::fs::read(format!(
+            "test_data/short_v{}_redo/page",
+            pg_version.major_version_num()
+        ))
+        .unwrap();
 
         let h = RedoHarness::new().unwrap();
 
@@ -670,8 +685,8 @@ mod tests {
                 },
                 Lsn::from_str("0/2000108").unwrap(),
                 None,
-                short_records(),
-                PgMajorVersion::PG17,
+                short_records(pg_version),
+                pg_version,
                 RedoAttemptType::ReadPage,
             )
             .instrument(h.span())
@@ -699,7 +714,7 @@ mod tests {
                 },
                 Lsn::from_str("0/2000108").unwrap(),
                 None,
-                short_records(),
+                short_records(PgMajorVersion::PG17),
                 PgMajorVersion::PG17,
                 RedoAttemptType::ReadPage,
             )
@@ -729,15 +744,11 @@ mod tests {
             .unwrap_err();
     }
 
-    /// Two heap inserts into a fresh relation, generated on PostgreSQL 17 (Neon
-    /// fork): the first initializes block 0, the second adds a tuple. Both are
-    /// RM_NEON_ID records. `short_v17_redo/page` is block 0 of the relation as
-    /// PostgreSQL itself wrote it after a CHECKPOINT.
     /// `short_records()` with `xl_rmid` (byte 17 of `XLogRecord`) set to an
     /// unregistered resource manager, so the walredo process fails and writes
     /// to stderr. [pigeon] Upstream relied on PG 16 crashing on PG 14 records.
     fn broken_records() -> Vec<(Lsn, NeonWalRecord)> {
-        short_records()
+        short_records(PgMajorVersion::PG17)
             .into_iter()
             .map(|(lsn, rec)| match rec {
                 NeonWalRecord::Postgres { will_init, rec } => {
@@ -756,24 +767,35 @@ mod tests {
             .collect()
     }
 
-    fn short_records() -> Vec<(Lsn, NeonWalRecord)> {
+    /// Two heap inserts into a fresh relation, generated on the Neon fork of
+    /// PostgreSQL 17 or 19 (`initdb --no-data-checksums`): the first initializes
+    /// block 0, the second adds a tuple. Both are RM_NEON_ID records.
+    /// `short_v<N>_redo/page` is block 0 of the relation as PostgreSQL itself
+    /// wrote it after a CHECKPOINT.
+    fn short_records(pg_version: PgMajorVersion) -> Vec<(Lsn, NeonWalRecord)> {
+        let (first, second): (&'static [u8], &'static [u8]) = match pg_version {
+            PgMajorVersion::PG17 => (
+                include_bytes!("../test_data/short_v17_redo/0_02000070.rec"),
+                include_bytes!("../test_data/short_v17_redo/0_020000E0.rec"),
+            ),
+            PgMajorVersion::PG19 => (
+                include_bytes!("../test_data/short_v19_redo/0_02000070.rec"),
+                include_bytes!("../test_data/short_v19_redo/0_020000E0.rec"),
+            ),
+        };
         vec![
             (
                 Lsn::from_str("0/2000070").unwrap(),
                 NeonWalRecord::Postgres {
                     will_init: true,
-                    rec: Bytes::from_static(include_bytes!(
-                        "../test_data/short_v17_redo/0_02000070.rec"
-                    )),
+                    rec: Bytes::from_static(first),
                 },
             ),
             (
                 Lsn::from_str("0/20000E0").unwrap(),
                 NeonWalRecord::Postgres {
                     will_init: false,
-                    rec: Bytes::from_static(include_bytes!(
-                        "../test_data/short_v17_redo/0_020000E0.rec"
-                    )),
+                    rec: Bytes::from_static(second),
                 },
             ),
         ]
