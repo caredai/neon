@@ -2906,7 +2906,7 @@ impl TenantShard {
                     Lsn(0),
                     initdb_lsn,
                     initdb_lsn,
-                    PgMajorVersion::PG15,
+                    PgMajorVersion::PG17,
                 );
                 this.prepare_new_timeline(
                     new_timeline_id,

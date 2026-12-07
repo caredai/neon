@@ -278,9 +278,6 @@ impl ControlFile {
     fn try_pg_version(&self) -> anyhow::Result<PgMajorVersion> {
         Ok(match self.control_file_data.catalog_version_no {
             // thesea are from catversion.h
-            202107181 => PgMajorVersion::PG14,
-            202209061 => PgMajorVersion::PG15,
-            202307071 => PgMajorVersion::PG16,
             202406281 => PgMajorVersion::PG17,
             catversion => {
                 anyhow::bail!("unrecognized catalog version {catversion}")

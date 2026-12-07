@@ -56,7 +56,7 @@ use pageserver_api::models::{
 use pageserver_api::reltag::{BlockNumber, RelTag};
 use pageserver_api::shard::{ShardIdentity, ShardIndex, ShardNumber, TenantShardId};
 use postgres_connection::PgConnectionConfig;
-use postgres_ffi::v14::xlog_utils;
+use postgres_ffi::v17::xlog_utils;
 use postgres_ffi::{PgMajorVersion, WAL_SEGMENT_SIZE, to_pg_timestamp};
 use rand::Rng;
 use remote_storage::DownloadError;
@@ -8075,7 +8075,7 @@ mod tests {
             .create_test_timeline_with_layers(
                 TimelineId::generate(),
                 Lsn(0x10),
-                PgMajorVersion::PG14,
+                PgMajorVersion::PG17,
                 &ctx,
                 Vec::new(), // in-memory layers
                 delta_layers,
@@ -8211,7 +8211,7 @@ mod tests {
             .create_test_timeline_with_layers(
                 TimelineId::generate(),
                 Lsn(0x10),
-                PgMajorVersion::PG14,
+                PgMajorVersion::PG17,
                 &ctx,
                 Vec::new(), // in-memory layers
                 delta_layers,
@@ -8274,7 +8274,7 @@ mod tests {
             .create_test_timeline(
                 TimelineId::generate(),
                 Lsn(0x10),
-                PgMajorVersion::PG14,
+                PgMajorVersion::PG17,
                 &ctx,
             )
             .await

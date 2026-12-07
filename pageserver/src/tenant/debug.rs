@@ -74,7 +74,7 @@ async fn redo_wals(input: &str, key: Key) -> anyhow::Result<()> {
     .await
     .unwrap();
     let timeline = tenant
-        .create_test_timeline(timeline_id, Lsn(0x10), PgMajorVersion::PG16, &ctx)
+        .create_test_timeline(timeline_id, Lsn(0x10), PgMajorVersion::PG17, &ctx)
         .await?;
     let contents = tokio::fs::read_to_string(input)
         .await
@@ -176,7 +176,7 @@ async fn search_key(
     .unwrap();
 
     let timeline = tenant
-        .create_test_timeline(timeline_id, Lsn(0x10), PgMajorVersion::PG16, &ctx)
+        .create_test_timeline(timeline_id, Lsn(0x10), PgMajorVersion::PG17, &ctx)
         .await?;
 
     let mut delta_layers: Vec<Layer> = Vec::new();

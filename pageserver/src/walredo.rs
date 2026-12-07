@@ -645,7 +645,7 @@ mod tests {
         let h = RedoHarness::new().unwrap();
 
         h.manager
-            .ping(PgMajorVersion::PG14)
+            .ping(PgMajorVersion::PG17)
             .instrument(h.span())
             .await
             .expect("ping should work");
@@ -671,7 +671,7 @@ mod tests {
                 Lsn::from_str("0/16E2408").unwrap(),
                 None,
                 short_records(),
-                PgMajorVersion::PG14,
+                PgMajorVersion::PG17,
                 RedoAttemptType::ReadPage,
             )
             .instrument(h.span())
@@ -700,7 +700,7 @@ mod tests {
                 Lsn::from_str("0/16E2408").unwrap(),
                 None,
                 short_records(),
-                PgMajorVersion::PG14,
+                PgMajorVersion::PG17,
                 RedoAttemptType::ReadPage,
             )
             .instrument(h.span())
@@ -722,7 +722,7 @@ mod tests {
                 Lsn::INVALID,
                 None,
                 short_records(),
-                PgMajorVersion::PG16, /* 16 currently produces stderr output on startup, which adds a nice extra edge */
+                PgMajorVersion::PG17,
                 RedoAttemptType::ReadPage,
             )
             .instrument(h.span())

@@ -204,12 +204,6 @@ impl DecodedWALRecord {
         if self.xl_rmid == pg_constants::RM_DBASE_ID {
             let info = self.xl_info & pg_constants::XLR_RMGR_INFO_MASK;
             match pg_version {
-                PgMajorVersion::PG14 => {
-                    // Postgres 14 database creations are always the legacy kind
-                    info == crate::v14::bindings::XLOG_DBASE_CREATE
-                }
-                PgMajorVersion::PG15 => info == crate::v15::bindings::XLOG_DBASE_CREATE_FILE_COPY,
-                PgMajorVersion::PG16 => info == crate::v16::bindings::XLOG_DBASE_CREATE_FILE_COPY,
                 PgMajorVersion::PG17 => info == crate::v17::bindings::XLOG_DBASE_CREATE_FILE_COPY,
             }
         } else {
@@ -503,10 +497,12 @@ pub fn decode_wal_record(
     Ok(())
 }
 
-pub mod v14 {
+pub mod v17 {
     use bytes::{Buf, Bytes};
 
     use crate::{OffsetNumber, TransactionId};
+    pub use crate::TimeLineID;
+    pub use postgres_ffi_types::TimestampTz;
 
     #[repr(C)]
     #[derive(Debug)]
@@ -538,80 +534,6 @@ pub mod v14 {
                 flags: buf.get_u8(),
                 _padding: buf.get_u8(),
                 ntuples: buf.get_u16_le(),
-            }
-        }
-    }
-
-    #[repr(C)]
-    #[derive(Debug)]
-    pub struct XlHeapDelete {
-        pub xmax: TransactionId,
-        pub offnum: OffsetNumber,
-        pub _padding: u16,
-        pub t_cid: u32,
-        pub infobits_set: u8,
-        pub flags: u8,
-    }
-
-    impl XlHeapDelete {
-        pub fn decode(buf: &mut Bytes) -> XlHeapDelete {
-            XlHeapDelete {
-                xmax: buf.get_u32_le(),
-                offnum: buf.get_u16_le(),
-                _padding: buf.get_u16_le(),
-                t_cid: buf.get_u32_le(),
-                infobits_set: buf.get_u8(),
-                flags: buf.get_u8(),
-            }
-        }
-    }
-
-    #[repr(C)]
-    #[derive(Debug)]
-    pub struct XlHeapUpdate {
-        pub old_xmax: TransactionId,
-        pub old_offnum: OffsetNumber,
-        pub old_infobits_set: u8,
-        pub flags: u8,
-        pub t_cid: u32,
-        pub new_xmax: TransactionId,
-        pub new_offnum: OffsetNumber,
-    }
-
-    impl XlHeapUpdate {
-        pub fn decode(buf: &mut Bytes) -> XlHeapUpdate {
-            XlHeapUpdate {
-                old_xmax: buf.get_u32_le(),
-                old_offnum: buf.get_u16_le(),
-                old_infobits_set: buf.get_u8(),
-                flags: buf.get_u8(),
-                t_cid: buf.get_u32_le(),
-                new_xmax: buf.get_u32_le(),
-                new_offnum: buf.get_u16_le(),
-            }
-        }
-    }
-
-    #[repr(C)]
-    #[derive(Debug)]
-    pub struct XlHeapLock {
-        pub locking_xid: TransactionId,
-        pub offnum: OffsetNumber,
-        pub _padding: u16,
-        pub t_cid: u32,
-        pub infobits_set: u8,
-        pub flags: u8,
-    }
-
-    impl XlHeapLock {
-        pub fn decode(buf: &mut Bytes) -> XlHeapLock {
-            XlHeapLock {
-                locking_xid: buf.get_u32_le(),
-                offnum: buf.get_u16_le(),
-                _padding: buf.get_u16_le(),
-                t_cid: buf.get_u32_le(),
-                infobits_set: buf.get_u8(),
-                flags: buf.get_u8(),
             }
         }
     }
@@ -665,20 +587,6 @@ pub mod v14 {
             }
         }
     }
-}
-
-pub mod v15 {
-    pub use super::v14::{
-        XlHeapDelete, XlHeapInsert, XlHeapLock, XlHeapLockUpdated, XlHeapMultiInsert, XlHeapUpdate,
-        XlParameterChange,
-    };
-}
-
-pub mod v16 {
-    use bytes::{Buf, Bytes};
-
-    pub use super::v14::{XlHeapInsert, XlHeapLockUpdated, XlHeapMultiInsert, XlParameterChange};
-    use crate::{OffsetNumber, TransactionId};
 
     pub struct XlHeapDelete {
         pub xmax: TransactionId,
@@ -854,18 +762,6 @@ pub mod v16 {
             }
         }
     }
-}
-
-pub mod v17 {
-    use bytes::{Buf, Bytes};
-
-    pub use super::v14::XlHeapLockUpdated;
-    pub use super::v16::{
-        XlHeapDelete, XlHeapInsert, XlHeapLock, XlHeapMultiInsert, XlHeapUpdate, XlParameterChange,
-        rm_neon,
-    };
-    pub use crate::TimeLineID;
-    pub use postgres_ffi_types::TimestampTz;
 
     #[repr(C)]
     #[derive(Debug)]
@@ -1052,7 +948,7 @@ impl XlXactParsedRecord {
             }
         }
 
-        if xinfo & crate::v15::bindings::XACT_XINFO_HAS_DROPPED_STATS != 0 {
+        if xinfo & crate::v17::bindings::XACT_XINFO_HAS_DROPPED_STATS != 0 {
             let nitems = buf.get_i32_le();
             tracing::debug!(
                 "XLOG_XACT_COMMIT-XACT_XINFO_HAS_DROPPED_STAT nitems {}",

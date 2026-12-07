@@ -2,7 +2,7 @@ use std::ffi::CStr;
 use std::sync::Arc;
 
 use parking_lot::{Mutex, MutexGuard};
-use postgres_ffi::v16::wal_generator::{LogicalMessageGenerator, WalGenerator};
+use postgres_ffi::v17::wal_generator::{LogicalMessageGenerator, WalGenerator};
 use utils::lsn::Lsn;
 
 use super::block_storage::BlockStorage;

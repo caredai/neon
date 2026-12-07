@@ -31,6 +31,7 @@ const METADATA_FORMAT_VERSION: u16 = 4;
 ///
 /// In practice, none of these should remain, all are [`METADATA_FORMAT_VERSION`], but confirming
 /// that requires a scrubber run which is yet to be done.
+#[cfg(test)]
 const METADATA_OLD_FORMAT_VERSION: u16 = 3;
 
 /// When the file existed on disk we assumed that a write of up to METADATA_MAX_SIZE bytes is atomic.
@@ -140,6 +141,8 @@ struct TimelineMetadataBodyV2 {
     pg_version: PgMajorVersion,
 }
 
+// Kept for the test that rejects format version 3.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct TimelineMetadataBodyV1 {
     disk_consistent_lsn: Lsn,
@@ -195,33 +198,15 @@ impl TimelineMetadata {
     }
 
     fn upgrade_timeline_metadata(metadata_bytes: &[u8]) -> anyhow::Result<Self> {
-        let mut hdr = TimelineMetadataHeader::des(&metadata_bytes[0..METADATA_HDR_SIZE])?;
+        let hdr = TimelineMetadataHeader::des(&metadata_bytes[0..METADATA_HDR_SIZE])?;
 
-        // backward compatible only up to this version
-        ensure!(
-            hdr.format_version == METADATA_OLD_FORMAT_VERSION,
-            "unsupported metadata format version {}",
+        // [pigeon] Format version 3 predates the pg_version field: every such
+        // timeline was PostgreSQL 14. Pigeon supports PostgreSQL 17 and later
+        // only, so there is nothing to upgrade them to.
+        anyhow::bail!(
+            "unsupported metadata format version {} (PostgreSQL 14 timelines are not supported)",
             hdr.format_version
-        );
-
-        let metadata_size = hdr.size as usize;
-
-        let body: TimelineMetadataBodyV1 =
-            TimelineMetadataBodyV1::des(&metadata_bytes[METADATA_HDR_SIZE..metadata_size])?;
-
-        let body = TimelineMetadataBodyV2 {
-            disk_consistent_lsn: body.disk_consistent_lsn,
-            prev_record_lsn: body.prev_record_lsn,
-            ancestor_timeline: body.ancestor_timeline,
-            ancestor_lsn: body.ancestor_lsn,
-            latest_gc_cutoff_lsn: body.latest_gc_cutoff_lsn,
-            initdb_lsn: body.initdb_lsn,
-            pg_version: PgMajorVersion::PG14, // All timelines created before this version had pg_version 14
-        };
-
-        hdr.format_version = METADATA_FORMAT_VERSION;
-
-        Ok(Self { hdr, body })
+        )
     }
 
     pub fn from_bytes(metadata_bytes: &[u8]) -> anyhow::Result<Self> {
@@ -332,7 +317,7 @@ impl TimelineMetadata {
             Lsn::from_hex("00000000").unwrap(),
             Lsn::from_hex("00000000").unwrap(),
             Lsn::from_hex("00000000").unwrap(),
-            PgMajorVersion::PG14,
+            PgMajorVersion::PG17,
         );
         let bytes = instance.to_bytes().unwrap();
         Self::from_bytes(&bytes).unwrap()
@@ -535,23 +520,12 @@ mod tests {
             .to_bytes()
             .expect("Should serialize correct metadata to bytes");
 
-        // This should deserialize to the latest version format
-        let deserialized_metadata = TimelineMetadata::from_bytes(&metadata_bytes)
-            .expect("Should deserialize its own bytes");
-
-        let expected_metadata = TimelineMetadata::new(
-            Lsn(0x200),
-            Some(Lsn(0x100)),
-            Some(TIMELINE_ID),
-            Lsn(0),
-            Lsn(0),
-            Lsn(0),
-            PgMajorVersion::PG14, // All timelines created before this version had pg_version 14
-        );
-
-        assert_eq!(
-            deserialized_metadata.body, expected_metadata.body,
-            "Metadata of the old version {METADATA_OLD_FORMAT_VERSION} should be upgraded to the latest version {METADATA_FORMAT_VERSION}"
+        let err = TimelineMetadata::from_bytes(&metadata_bytes)
+            .expect_err("PostgreSQL 14 era metadata must be rejected");
+        assert!(
+            err.to_string()
+                .contains("unsupported metadata format version"),
+            "{err}"
         );
     }
 
@@ -564,9 +538,7 @@ mod tests {
             Lsn(0),
             Lsn(0),
             Lsn(0),
-            // Updating this version to 17 will cause the test to fail at the
-            // next assert_eq!().
-            PgMajorVersion::PG16,
+            PgMajorVersion::PG17,
         );
         let expected_bytes = vec![
             /* TimelineMetadataHeader */
@@ -579,7 +551,7 @@ mod tests {
             0, 0, 0, 0, 0, 0, 0, 0, // ancestor_lsn (8 bytes)
             0, 0, 0, 0, 0, 0, 0, 0, // latest_gc_cutoff_lsn (8 bytes)
             0, 0, 0, 0, 0, 0, 0, 0, // initdb_lsn (8 bytes)
-            0, 0, 0, 16, // pg_version (4 bytes)
+            0, 0, 0, 17, // pg_version (4 bytes)
             /* padding bytes */
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,

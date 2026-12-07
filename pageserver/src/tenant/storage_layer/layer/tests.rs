@@ -46,7 +46,7 @@ async fn smoke_test() {
         .create_test_timeline_with_layers(
             TimelineId::generate(),
             Lsn(0x10),
-            PgMajorVersion::PG14,
+            PgMajorVersion::PG17,
             &ctx,
             Default::default(), // in-memory layers
             Default::default(),
@@ -260,7 +260,7 @@ async fn evict_and_wait_on_wanted_deleted() {
         .create_test_timeline(
             TimelineId::generate(),
             Lsn(0x10),
-            PgMajorVersion::PG14,
+            PgMajorVersion::PG17,
             &ctx,
         )
         .await
@@ -350,7 +350,7 @@ fn read_wins_pending_eviction() {
             .create_test_timeline(
                 TimelineId::generate(),
                 Lsn(0x10),
-                PgMajorVersion::PG14,
+                PgMajorVersion::PG17,
                 &ctx,
             )
             .await
@@ -488,7 +488,7 @@ fn multiple_pending_evictions_scenario(name: &'static str, in_order: bool) {
             .create_test_timeline(
                 TimelineId::generate(),
                 Lsn(0x10),
-                PgMajorVersion::PG14,
+                PgMajorVersion::PG17,
                 &ctx,
             )
             .await
@@ -663,7 +663,7 @@ async fn cancelled_get_or_maybe_download_does_not_cancel_eviction() {
         .create_test_timeline(
             TimelineId::generate(),
             Lsn(0x10),
-            PgMajorVersion::PG14,
+            PgMajorVersion::PG17,
             &ctx,
         )
         .await
@@ -754,7 +754,7 @@ async fn evict_and_wait_does_not_wait_for_download() {
         .create_test_timeline(
             TimelineId::generate(),
             Lsn(0x10),
-            PgMajorVersion::PG14,
+            PgMajorVersion::PG17,
             &ctx,
         )
         .await
@@ -865,7 +865,7 @@ async fn eviction_cancellation_on_drop() {
         .create_test_timeline(
             TimelineId::generate(),
             Lsn(0x10),
-            PgMajorVersion::PG14,
+            PgMajorVersion::PG17,
             &ctx,
         )
         .await
