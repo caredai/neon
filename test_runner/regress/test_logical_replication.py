@@ -576,12 +576,17 @@ def test_subscriber_synchronous_commit(neon_simple_env: NeonEnv, vanilla_pg: Van
     # We want all data to fit into shared_buffers or LFC cache because later we
     # stop safekeeper and insert more; this shouldn't cause page requests as
     # they will be stuck.
+    #
+    # The LFC alone is not enough: it allocates 1MB chunks per relation fork,
+    # so 32MB holds only 32 forks and the catalogs push the table's FSM out.
+    # A dirty FSM or VM page evicted while the safekeepers are down is
+    # WAL-logged at an LSN the page server never receives, so reading it back
+    # waits forever. PG 19 reads the FSM and sets VM bits during a plain
+    # SELECT (on-access pruning), so it hits this; keep the pages in
+    # shared_buffers instead.
+    config_lines = ["shared_buffers = 32MB"]
     if USE_LFC:
-        config_lines = ["neon.max_file_cache_size = 32MB", "neon.file_cache_size_limit = 32MB"]
-    else:
-        config_lines = [
-            "shared_buffers = 32MB",
-        ]
+        config_lines += ["neon.max_file_cache_size = 32MB", "neon.file_cache_size_limit = 32MB"]
     sub = env.endpoints.create(
         "subscriber",
         config_lines=config_lines,
