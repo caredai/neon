@@ -14,12 +14,13 @@ use crate::{
     RepOriginId, TransactionId, XLOG_SIZE_OF_XLOG_RECORD, XLogRecord, pg_constants,
 };
 
-#[repr(C)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct XlMultiXactCreate {
     pub mid: MultiXactId,
     /* new MultiXact's ID */
-    pub moff: MultiXactOffset,
+    /// Starting offset in the members SLRU. `MultiXactOffset` is u32 up to
+    /// v17 and u64 from v19; this field holds either.
+    pub moff: u64,
     /* its starting offset in members file */
     pub nmembers: u32,
     /* number of member XIDs */
@@ -27,9 +28,15 @@ pub struct XlMultiXactCreate {
 }
 
 impl XlMultiXactCreate {
-    pub fn decode(buf: &mut Bytes) -> XlMultiXactCreate {
+    pub fn decode(buf: &mut Bytes, pg_version: PgMajorVersion) -> XlMultiXactCreate {
         let mid = buf.get_u32_le();
-        let moff = buf.get_u32_le();
+        let moff = if pg_version >= PgMajorVersion::PG19 {
+            // mid@0, 4 bytes of padding, moff@8 (u64), nmembers@16
+            buf.advance(4);
+            buf.get_u64_le()
+        } else {
+            buf.get_u32_le() as u64
+        };
         let nmembers = buf.get_u32_le();
         let mut members = Vec::new();
         for _ in 0..nmembers {
@@ -44,6 +51,7 @@ impl XlMultiXactCreate {
     }
 }
 
+/// `xl_multixact_truncate` up to v17.
 #[repr(C)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct XlMultiXactTruncate {
@@ -66,6 +74,28 @@ impl XlMultiXactTruncate {
             end_trunc_off: buf.get_u32_le(),
             start_trunc_memb: buf.get_u32_le(),
             end_trunc_memb: buf.get_u32_le(),
+        }
+    }
+}
+
+/// `xl_multixact_truncate` from v19: only the new oldest values; the start of
+/// the truncated range is no longer in the record.
+#[repr(C)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct XlMultiXactTruncateV19 {
+    pub oldest_multi_db: Oid,
+    /// Truncate multixact offsets older than this.
+    pub oldest_multi: MultiXactId,
+    /// Truncate multixact members older than this.
+    pub oldest_offset: u64,
+}
+
+impl XlMultiXactTruncateV19 {
+    pub fn decode(buf: &mut Bytes) -> XlMultiXactTruncateV19 {
+        XlMultiXactTruncateV19 {
+            oldest_multi_db: buf.get_u32_le(),
+            oldest_multi: buf.get_u32_le(),
+            oldest_offset: buf.get_u64_le(),
         }
     }
 }
@@ -501,8 +531,8 @@ pub fn decode_wal_record(
 pub mod v17 {
     use bytes::{Buf, Bytes};
 
-    use crate::{OffsetNumber, TransactionId};
     pub use crate::TimeLineID;
+    use crate::{OffsetNumber, TransactionId};
     pub use postgres_ffi_types::TimestampTz;
 
     #[repr(C)]
@@ -902,7 +932,12 @@ impl XlXactParsedRecord {
     /// Decode a XLOG_XACT_COMMIT/ABORT/COMMIT_PREPARED/ABORT_PREPARED
     /// record. This should agree with the ParseCommitRecord and ParseAbortRecord
     /// functions in PostgreSQL (in src/backend/access/rmgr/xactdesc.c)
-    pub fn decode(buf: &mut Bytes, mut xid: TransactionId, xl_info: u8) -> XlXactParsedRecord {
+    pub fn decode(
+        buf: &mut Bytes,
+        mut xid: TransactionId,
+        xl_info: u8,
+        pg_version: PgMajorVersion,
+    ) -> XlXactParsedRecord {
         let info = xl_info & pg_constants::XLOG_XACT_OPMASK;
         // The record starts with time of commit/abort
         let xact_time = buf.get_i64_le();
@@ -955,7 +990,13 @@ impl XlXactParsedRecord {
                 "XLOG_XACT_COMMIT-XACT_XINFO_HAS_DROPPED_STAT nitems {}",
                 nitems
             );
-            let sizeof_xl_xact_stats_item = 12;
+            // PostgreSQL 18 split the 32-bit objoid into objid_lo/objid_hi
+            // (a 64-bit PgStat_HashKey.objid), growing the item from 12 to 16 bytes.
+            let sizeof_xl_xact_stats_item = if pg_version >= PgMajorVersion::PG19 {
+                16
+            } else {
+                12
+            };
             buf.advance((nitems * sizeof_xl_xact_stats_item).try_into().unwrap());
         }
 
@@ -1133,4 +1174,90 @@ pub fn describe_postgres_wal_record(record: &Bytes) -> Result<String, Deserializ
     };
 
     Ok(String::from(result))
+}
+
+#[cfg(test)]
+mod multixact_tests {
+    use bytes::{BufMut, BytesMut};
+
+    use super::*;
+
+    /// A commit with XACT_XINFO_HAS_DROPPED_STATS followed by invalidations and
+    /// an origin: the stats item is 16 bytes on v19 and 12 on v17, and getting it
+    /// wrong misreads everything after it.
+    fn xact_commit_with_dropped_stats(item_size: usize) -> Bytes {
+        let mut b = BytesMut::new();
+        b.put_i64_le(1234); // xact_time
+        b.put_u32_le(
+            crate::v17::bindings::XACT_XINFO_HAS_DROPPED_STATS
+                | pg_constants::XACT_XINFO_HAS_INVALS
+                | pg_constants::XACT_XINFO_HAS_ORIGIN,
+        );
+        b.put_i32_le(2); // nitems
+        b.put_bytes(0xAB, 2 * item_size);
+        b.put_i32_le(1); // nmsgs
+        b.put_bytes(0xCD, 16);
+        b.put_u64_le(0x0102_0304_0506_0708); // origin_lsn
+        b.freeze()
+    }
+
+    #[test]
+    fn decode_xact_commit_dropped_stats() {
+        for (version, item_size) in [(PgMajorVersion::PG17, 12), (PgMajorVersion::PG19, 16)] {
+            let mut buf = xact_commit_with_dropped_stats(item_size);
+            let rec = XlXactParsedRecord::decode(
+                &mut buf,
+                42,
+                pg_constants::XLOG_XACT_COMMIT | pg_constants::XLOG_XACT_HAS_INFO,
+                version,
+            );
+            assert_eq!(rec.xact_time, 1234);
+            assert_eq!(rec.origin_lsn, Lsn(0x0102_0304_0506_0708), "{version:?}");
+            assert_eq!(buf.remaining(), 0, "{version:?}");
+        }
+    }
+
+    #[test]
+    fn decode_multixact_create_v19() {
+        let mut b = BytesMut::new();
+        b.put_u32_le(77); // mid
+        b.put_u32_le(0); // padding
+        b.put_u64_le(0x1_2345_6789); // moff
+        b.put_u32_le(2); // nmembers
+        for (xid, status) in [(500u32, 1u32), (501, 5)] {
+            b.put_u32_le(xid);
+            b.put_u32_le(status);
+        }
+        let rec = XlMultiXactCreate::decode(&mut b.freeze(), PgMajorVersion::PG19);
+        assert_eq!(rec.mid, 77);
+        assert_eq!(rec.moff, 0x1_2345_6789);
+        assert_eq!(rec.nmembers, 2);
+        assert_eq!(rec.members[1].xid, 501);
+        assert_eq!(rec.members[1].status, 5);
+    }
+
+    #[test]
+    fn decode_multixact_create_v17() {
+        let mut b = BytesMut::new();
+        b.put_u32_le(77);
+        b.put_u32_le(0xFFFF_FFF0);
+        b.put_u32_le(1);
+        b.put_u32_le(500);
+        b.put_u32_le(1);
+        let rec = XlMultiXactCreate::decode(&mut b.freeze(), PgMajorVersion::PG17);
+        assert_eq!(rec.moff, 0xFFFF_FFF0);
+        assert_eq!(rec.members[0].xid, 500);
+    }
+
+    #[test]
+    fn decode_multixact_truncate_v19() {
+        let mut b = BytesMut::new();
+        b.put_u32_le(5);
+        b.put_u32_le(1000);
+        b.put_u64_le(1 << 40);
+        let rec = XlMultiXactTruncateV19::decode(&mut b.freeze());
+        assert_eq!(rec.oldest_multi_db, 5);
+        assert_eq!(rec.oldest_multi, 1000);
+        assert_eq!(rec.oldest_offset, 1 << 40);
+    }
 }

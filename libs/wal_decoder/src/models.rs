@@ -31,8 +31,8 @@ pub mod value;
 use bytes::Bytes;
 use pageserver_api::reltag::{RelTag, SlruKind};
 use postgres_ffi::walrecord::{
-    XlMultiXactCreate, XlMultiXactTruncate, XlRelmapUpdate, XlReploriginDrop, XlReploriginSet,
-    XlSmgrTruncate, XlXactParsedRecord,
+    XlMultiXactCreate, XlMultiXactTruncate, XlMultiXactTruncateV19, XlRelmapUpdate,
+    XlReploriginDrop, XlReploriginSet, XlSmgrTruncate, XlXactParsedRecord,
 };
 use postgres_ffi::{Oid, TransactionId};
 use serde::{Deserialize, Serialize};
@@ -227,6 +227,8 @@ pub enum MultiXactRecord {
     ZeroPage(MultiXactZeroPage),
     Create(XlMultiXactCreate),
     Truncate(XlMultiXactTruncate),
+    /// v19 truncate record (`oldestMulti`, 64-bit `oldestOffset`)
+    TruncateV19(XlMultiXactTruncateV19),
 }
 
 #[derive(Clone, Serialize, Deserialize)]

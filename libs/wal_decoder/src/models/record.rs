@@ -48,6 +48,19 @@ pub enum NeonWalRecord {
         trunc_offs: usize,
     },
 
+    // New variants go here, before `Test`: the discriminant is stored in
+    // layer files, and `Test` exists only with the `testing` feature.
+    /// Set entries of one multixact-offsets SLRU page, v19 layout (u64
+    /// offsets). Each entry is `(multixid, offset)`; all entries are on the
+    /// page of the record's key. walingest emits one record per page, because
+    /// two records for one key at the same LSN would replace each other.
+    MultixactOffsetCreateV2 { entries: Vec<(MultiXactId, u64)> },
+    /// Extend the multixact members SLRU, v19 (u64 starting offset).
+    MultixactMembersCreateV2 {
+        moff: u64,
+        members: Vec<MultiXactMember>,
+    },
+
     /// A testing record for unit testing purposes. It supports append data to an existing image, or clear it.
     #[cfg(feature = "testing")]
     Test {

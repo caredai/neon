@@ -12,10 +12,7 @@ use pageserver_api::key::rel_block_to_key;
 use pageserver_api::reltag::{RelTag, SlruKind};
 use postgres_ffi::relfile_utils::*;
 use postgres_ffi::waldecoder::WalStreamDecoder;
-use postgres_ffi::{
-    BLCKSZ, Oid, PgControl, WAL_SEGMENT_SIZE, XLogFileName,
-    pg_constants,
-};
+use postgres_ffi::{BLCKSZ, Oid, PgControl, WAL_SEGMENT_SIZE, XLogFileName, pg_constants};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio_tar::Archive;
 use tracing::*;

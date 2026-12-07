@@ -245,6 +245,71 @@ pub(crate) fn apply_in_neon(
                 LittleEndian::write_u32(&mut page[memberoff..memberoff + 4], member.xid);
             }
         }
+        NeonWalRecord::MultixactOffsetCreateV2 { entries } => {
+            // v19: MultiXactOffset is u64, so a page holds BLCKSZ / 8 entries.
+            use postgres_ffi::v19::bindings::MULTIXACT_OFFSETS_PER_PAGE;
+            let per_page = MULTIXACT_OFFSETS_PER_PAGE as u32;
+
+            let (slru_kind, segno, blknum) = key.to_slru_block().context("invalid record")?;
+            assert_eq!(
+                slru_kind,
+                SlruKind::MultiXactOffsets,
+                "MultixactOffsetCreateV2 record with unexpected key {key}"
+            );
+            for (mid, moff) in entries {
+                // See RecordNewMultiXact in PostgreSQL sources.
+                let pageno = mid / per_page;
+                let entryno = mid % per_page;
+                let offset = (entryno * 8) as usize;
+
+                let expected_segno = pageno / pg_constants::SLRU_PAGES_PER_SEGMENT;
+                let expected_blknum = pageno % pg_constants::SLRU_PAGES_PER_SEGMENT;
+                assert!(
+                    segno == expected_segno && blknum == expected_blknum,
+                    "MultixactOffsetCreateV2 record for multi-xid {mid} with unexpected key {key}"
+                );
+
+                LittleEndian::write_u64(&mut page[offset..offset + 8], *moff);
+            }
+        }
+        NeonWalRecord::MultixactMembersCreateV2 { moff, members } => {
+            let (slru_kind, segno, blknum) = key.to_slru_block().context("invalid record")?;
+            assert_eq!(
+                slru_kind,
+                SlruKind::MultiXactMembers,
+                "MultixactMembersCreateV2 record with unexpected key {key}"
+            );
+            // The members page layout is the same as before v19; only the
+            // offsets are 64-bit (MXOffsetToFlagsOffset etc. in multixact_internal.h).
+            let members_per_group = pg_constants::MULTIXACT_MEMBERS_PER_MEMBERGROUP as u64;
+            let groups_per_page = pg_constants::MULTIXACT_MEMBERGROUPS_PER_PAGE as u64;
+            let group_size = pg_constants::MULTIXACT_MEMBERGROUP_SIZE as u64;
+            for (i, member) in members.iter().enumerate() {
+                let offset = moff + i as u64;
+
+                let pageno = offset / pg_constants::MULTIXACT_MEMBERS_PER_PAGE as u64;
+                let flagsoff =
+                    ((offset / members_per_group) % groups_per_page * group_size) as usize;
+                let bshift = ((offset % members_per_group) as u32)
+                    * pg_constants::MXACT_MEMBER_BITS_PER_XACT as u32;
+                let memberoff = flagsoff
+                    + pg_constants::MULTIXACT_FLAGBYTES_PER_GROUP as usize
+                    + (offset % members_per_group) as usize * 4;
+
+                let expected_segno = pageno / pg_constants::SLRU_PAGES_PER_SEGMENT as u64;
+                let expected_blknum = pageno % pg_constants::SLRU_PAGES_PER_SEGMENT as u64;
+                assert!(
+                    segno as u64 == expected_segno && blknum as u64 == expected_blknum,
+                    "MultixactMembersCreateV2 record for offset {moff} with unexpected key {key}"
+                );
+
+                let mut flagsval = LittleEndian::read_u32(&page[flagsoff..flagsoff + 4]);
+                flagsval &= !(((1 << pg_constants::MXACT_MEMBER_BITS_PER_XACT) - 1) << bshift);
+                flagsval |= member.status << bshift;
+                LittleEndian::write_u32(&mut page[flagsoff..flagsoff + 4], flagsval);
+                LittleEndian::write_u32(&mut page[memberoff..memberoff + 4], member.xid);
+            }
+        }
         NeonWalRecord::AuxFile { .. } => {
             // No-op: this record will never be created in aux v2.
             warn!("AuxFile record should not be created in aux v2");
@@ -278,4 +343,120 @@ pub(crate) fn apply_in_neon(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::BytesMut;
+    use pageserver_api::key::slru_block_to_key;
+    use postgres_ffi::walrecord::MultiXactMember;
+
+    use super::*;
+
+    fn zero_page() -> BytesMut {
+        BytesMut::from(&[0u8; BLCKSZ as usize][..])
+    }
+
+    #[test]
+    fn multixact_offset_create_v2() {
+        // v19: 1024 u64 entries per page
+        let key = slru_block_to_key(SlruKind::MultiXactOffsets, 0, 1);
+        let mut page = zero_page();
+
+        // Two entries on the same page (page 1 holds multixids 1024..2047).
+        let rec = NeonWalRecord::MultixactOffsetCreateV2 {
+            entries: vec![(1030, 0x1_0000_0005), (1031, 0x1_0000_0007)],
+        };
+        apply_in_neon(&rec, Lsn(0x10), key, &mut page).unwrap();
+        assert_eq!(LittleEndian::read_u64(&page[6 * 8..7 * 8]), 0x1_0000_0005);
+        assert_eq!(LittleEndian::read_u64(&page[7 * 8..8 * 8]), 0x1_0000_0007);
+
+        // A single entry leaves the others alone.
+        let rec = NeonWalRecord::MultixactOffsetCreateV2 {
+            entries: vec![(1032, 42)],
+        };
+        apply_in_neon(&rec, Lsn(0x20), key, &mut page).unwrap();
+        assert_eq!(LittleEndian::read_u64(&page[7 * 8..8 * 8]), 0x1_0000_0007);
+        assert_eq!(LittleEndian::read_u64(&page[8 * 8..9 * 8]), 42);
+    }
+
+    #[test]
+    #[should_panic(expected = "unexpected key")]
+    fn multixact_offset_create_v2_wrong_page() {
+        let key = slru_block_to_key(SlruKind::MultiXactOffsets, 0, 1);
+        let mut page = zero_page();
+        let rec = NeonWalRecord::MultixactOffsetCreateV2 {
+            entries: vec![(2048, 1)],
+        };
+        let _ = apply_in_neon(&rec, Lsn(0x10), key, &mut page);
+    }
+
+    /// Below u32::MAX the v19 members layout is the v17 one.
+    #[test]
+    fn multixact_members_create_v2_matches_v17() {
+        let members: Vec<MultiXactMember> = (0..7)
+            .map(|i| MultiXactMember {
+                xid: 1000 + i,
+                status: i % 6,
+            })
+            .collect();
+        let moff = pg_constants::MULTIXACT_MEMBERS_PER_PAGE as u32 * 3 + 5;
+        let pageno = moff / pg_constants::MULTIXACT_MEMBERS_PER_PAGE as u32;
+        let key = slru_block_to_key(
+            SlruKind::MultiXactMembers,
+            pageno / pg_constants::SLRU_PAGES_PER_SEGMENT,
+            pageno % pg_constants::SLRU_PAGES_PER_SEGMENT,
+        );
+
+        let mut v17 = zero_page();
+        let rec = NeonWalRecord::MultixactMembersCreate {
+            moff,
+            members: members.clone(),
+        };
+        apply_in_neon(&rec, Lsn(0x10), key, &mut v17).unwrap();
+
+        let mut v19 = zero_page();
+        let rec = NeonWalRecord::MultixactMembersCreateV2 {
+            moff: moff as u64,
+            members,
+        };
+        apply_in_neon(&rec, Lsn(0x10), key, &mut v19).unwrap();
+
+        assert_eq!(v17, v19);
+        assert_ne!(v17, zero_page());
+    }
+
+    /// An offset above u32::MAX lands on the page and position that 64-bit
+    /// arithmetic gives.
+    #[test]
+    fn multixact_members_create_v2_large_offset() {
+        let per_page = pg_constants::MULTIXACT_MEMBERS_PER_PAGE as u64;
+        let moff: u64 = (1u64 << 33) + 3;
+        let pageno = moff / per_page;
+        let key = slru_block_to_key(
+            SlruKind::MultiXactMembers,
+            (pageno / pg_constants::SLRU_PAGES_PER_SEGMENT as u64) as u32,
+            (pageno % pg_constants::SLRU_PAGES_PER_SEGMENT as u64) as u32,
+        );
+        let mut page = zero_page();
+        let rec = NeonWalRecord::MultixactMembersCreateV2 {
+            moff,
+            members: vec![MultiXactMember {
+                xid: 0xABCD,
+                status: 3,
+            }],
+        };
+        apply_in_neon(&rec, Lsn(0x10), key, &mut page).unwrap();
+
+        let in_page = moff % per_page;
+        let group = (in_page / 4) as usize;
+        let slot = (in_page % 4) as usize;
+        let flagsoff = group * pg_constants::MULTIXACT_MEMBERGROUP_SIZE as usize;
+        let memberoff = flagsoff + 4 + slot * 4;
+        assert_eq!(
+            LittleEndian::read_u32(&page[memberoff..memberoff + 4]),
+            0xABCD
+        );
+        assert_eq!(page[flagsoff + slot], 3);
+    }
 }

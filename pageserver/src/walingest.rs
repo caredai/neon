@@ -311,10 +311,18 @@ impl WalIngest {
                         .await?;
                 }
                 MultiXactRecord::Create(create) => {
-                    self.ingest_multixact_create(modification, &create)?;
+                    if modification.tline.pg_version >= PgMajorVersion::PG19 {
+                        self.ingest_multixact_create_v19(modification, &create)?;
+                    } else {
+                        self.ingest_multixact_create(modification, &create)?;
+                    }
                 }
                 MultiXactRecord::Truncate(truncate) => {
                     self.ingest_multixact_truncate(modification, &truncate, ctx)
+                        .await?;
+                }
+                MultiXactRecord::TruncateV19(truncate) => {
+                    self.ingest_multixact_truncate_v19(modification, &truncate, ctx)
                         .await?;
                 }
             },
@@ -1020,6 +1028,14 @@ impl WalIngest {
         modification: &mut DatadirModification,
         xlrec: &XlMultiXactCreate,
     ) -> Result<(), WalIngestError> {
+        // Up to v17, MultiXactOffset is 32-bit.
+        let moff32 = u32::try_from(xlrec.moff).map_err(|_| {
+            WalIngestErrorKind::LogicalError(anyhow::anyhow!(
+                "multixact offset {} does not fit in 32 bits",
+                xlrec.moff
+            ))
+        })?;
+
         // Create WAL record for updating the multixact-offsets page
         let pageno = xlrec.mid / pg_constants::MULTIXACT_OFFSETS_PER_PAGE as u32;
         let segno = pageno / pg_constants::SLRU_PAGES_PER_SEGMENT;
@@ -1031,13 +1047,13 @@ impl WalIngest {
             rpageno,
             NeonWalRecord::MultixactOffsetCreate {
                 mid: xlrec.mid,
-                moff: xlrec.moff,
+                moff: moff32,
             },
         )?;
 
         // Create WAL records for the update of each affected multixact-members page
         let mut members = xlrec.members.iter();
-        let mut offset = xlrec.moff;
+        let mut offset = moff32;
         loop {
             let pageno = offset / pg_constants::MULTIXACT_MEMBERS_PER_PAGE as u32;
 
@@ -1073,7 +1089,7 @@ impl WalIngest {
             offset = offset.wrapping_add(n_this_page as u32);
         }
         let next_offset = offset;
-        assert!(xlrec.moff.wrapping_add(xlrec.nmembers) == next_offset);
+        assert!(moff32.wrapping_add(xlrec.nmembers) == next_offset);
 
         // Update next-multi-xid and next-offset
         //
@@ -1114,6 +1130,221 @@ impl WalIngest {
                 self.checkpoint_modified = true;
             }
         }
+        Ok(())
+    }
+
+    /// v19 `XLOG_MULTIXACT_CREATE_ID`: 64-bit offsets, and the offset entry of
+    /// the next multixid is written too (`RecordNewMultiXact`).
+    fn ingest_multixact_create_v19(
+        &mut self,
+        modification: &mut DatadirModification,
+        xlrec: &XlMultiXactCreate,
+    ) -> Result<(), WalIngestError> {
+        use postgres_ffi::v19::bindings::MULTIXACT_OFFSETS_PER_PAGE;
+
+        let slru_segno = |pageno: u64| -> Result<(u32, u32), WalIngestError> {
+            let seg = pageno / pg_constants::SLRU_PAGES_PER_SEGMENT as u64;
+            let rpageno = (pageno % pg_constants::SLRU_PAGES_PER_SEGMENT as u64) as u32;
+            let seg = u32::try_from(seg).map_err(|_| {
+                WalIngestErrorKind::LogicalError(anyhow::anyhow!(
+                    "multixact SLRU page {pageno} is beyond the supported range"
+                ))
+            })?;
+            Ok((seg, rpageno))
+        };
+
+        // Offsets: the entry for `mid`, and the entry for the next multixid,
+        // which holds the end of this multixid's members. Group them by target
+        // page: two records for one page would have the same key and LSN, and
+        // only the last one would be kept.
+        let mid = xlrec.mid;
+        let next_mid = if mid == u32::MAX {
+            pg_constants::FIRST_MULTIXACT_ID
+        } else {
+            mid + 1
+        };
+        let end_offset = xlrec
+            .moff
+            .checked_add(xlrec.nmembers as u64)
+            .ok_or_else(|| {
+                WalIngestErrorKind::LogicalError(anyhow::anyhow!(
+                    "multixact offset overflow: {} + {}",
+                    xlrec.moff,
+                    xlrec.nmembers
+                ))
+            })?;
+        // Like GetNewMultiXactId(), skip over offset 0
+        let next_offset = if end_offset == 0 { 1 } else { end_offset };
+
+        let per_page = MULTIXACT_OFFSETS_PER_PAGE as u64;
+        let page = mid as u64 / per_page;
+        let next_page = next_mid as u64 / per_page;
+        let mut offset_records = vec![(page, vec![(mid, xlrec.moff)])];
+        if next_page == page {
+            offset_records[0].1.push((next_mid, next_offset));
+        } else {
+            offset_records.push((next_page, vec![(next_mid, next_offset)]));
+        }
+        for (pageno, entries) in offset_records {
+            let (segno, rpageno) = slru_segno(pageno)?;
+            modification.put_slru_wal_record(
+                SlruKind::MultiXactOffsets,
+                segno,
+                rpageno,
+                NeonWalRecord::MultixactOffsetCreateV2 { entries },
+            )?;
+        }
+
+        // Members: one record per members page. Offsets are 64-bit and do
+        // not wrap around.
+        let members_per_page = pg_constants::MULTIXACT_MEMBERS_PER_PAGE as u64;
+        let mut members = xlrec.members.iter();
+        let mut offset = xlrec.moff;
+        loop {
+            let pageno = offset / members_per_page;
+            let page_remain = members_per_page - offset % members_per_page;
+
+            let this_page_members: Vec<MultiXactMember> = members
+                .by_ref()
+                .take(page_remain as usize)
+                .cloned()
+                .collect();
+            if this_page_members.is_empty() {
+                break;
+            }
+            let n_this_page = this_page_members.len() as u64;
+
+            let (segno, rpageno) = slru_segno(pageno)?;
+            modification.put_slru_wal_record(
+                SlruKind::MultiXactMembers,
+                segno,
+                rpageno,
+                NeonWalRecord::MultixactMembersCreateV2 {
+                    moff: offset,
+                    members: this_page_members,
+                },
+            )?;
+            offset += n_this_page;
+        }
+        assert_eq!(offset, end_offset);
+
+        // MultiXactAdvanceNextMXact(NextMultiXactId(mid), moff + nmembers).
+        // As in the v17 path, the stored next-multi-xid may be 0 after
+        // wraparound; readers skip it.
+        if self
+            .checkpoint
+            .update_next_multixid(mid.wrapping_add(1), end_offset)
+        {
+            self.checkpoint_modified = true;
+        }
+
+        let max_mbr_xid = xlrec.members.iter().fold(None, |acc, mbr| match acc {
+            Some(max_xid) if (mbr.xid.wrapping_sub(max_xid) as i32) <= 0 => acc,
+            _ => Some(mbr.xid),
+        });
+        if let Some(max_xid) = max_mbr_xid {
+            if self.checkpoint.update_next_xid(max_xid) {
+                self.checkpoint_modified = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// v19 `XLOG_MULTIXACT_TRUNCATE_ID`. The record carries only the new
+    /// oldest values, so enumerate the existing segments. Both cutoffs step
+    /// back one entry, as `PerformMembersTruncation` and
+    /// `PerformOffsetsTruncation` do.
+    async fn ingest_multixact_truncate_v19(
+        &mut self,
+        modification: &mut DatadirModification<'_>,
+        xlrec: &XlMultiXactTruncateV19,
+        ctx: &RequestContext,
+    ) -> Result<(), WalIngestError> {
+        use postgres_ffi::v19::bindings::MULTIXACT_OFFSETS_PER_PAGE;
+
+        enum_pgversion_dispatch!(&mut self.checkpoint, CheckPoint, cp, {
+            cp.oldestMulti = xlrec.oldest_multi;
+            cp.oldestMultiDB = xlrec.oldest_multi_db;
+        });
+        self.checkpoint_modified = true;
+
+        if !modification.tline.get_shard_identity().is_shard_zero() {
+            return Ok(());
+        }
+        let pages_per_segment = pg_constants::SLRU_PAGES_PER_SEGMENT as u64;
+
+        // Members never wrap around: drop every segment whose pages all
+        // precede the cutoff page.
+        if xlrec.oldest_offset > 1 {
+            let cutoff_page =
+                (xlrec.oldest_offset - 1) / pg_constants::MULTIXACT_MEMBERS_PER_PAGE as u64;
+            for segno in modification
+                .tline
+                .list_slru_segments(
+                    SlruKind::MultiXactMembers,
+                    Version::Modified(modification),
+                    ctx,
+                )
+                .await?
+            {
+                let seg_last_page = (segno as u64 + 1) * pages_per_segment - 1;
+                if seg_last_page < cutoff_page {
+                    modification
+                        .drop_slru_segment(SlruKind::MultiXactMembers, segno, ctx)
+                        .await?;
+                    trace!("Drop multixact members segment {:>015X}", segno);
+                }
+            }
+        }
+
+        // Offsets: multixids wrap around, so compare with
+        // MultiXactOffsetPagePrecedes, as SlruMayDeleteSegment does.
+        let per_page = MULTIXACT_OFFSETS_PER_PAGE as u32;
+        let prev_multi = if xlrec.oldest_multi == pg_constants::FIRST_MULTIXACT_ID {
+            u32::MAX
+        } else {
+            xlrec.oldest_multi.wrapping_sub(1)
+        };
+        let cutoff_page = prev_multi / per_page;
+        let offset_page_precedes = |page1: u32, page2: u32| -> bool {
+            let multi1 = page1
+                .wrapping_mul(per_page)
+                .wrapping_add(pg_constants::FIRST_MULTIXACT_ID + 1);
+            let multi2 = page2
+                .wrapping_mul(per_page)
+                .wrapping_add(pg_constants::FIRST_MULTIXACT_ID + 1);
+            let precedes = |a: u32, b: u32| (a.wrapping_sub(b) as i32) < 0;
+            precedes(multi1, multi2) && precedes(multi1, multi2.wrapping_add(per_page - 1))
+        };
+        // SimpleLruTruncate: the current endpoint page must not be eligible
+        // for removal.
+        let next_multi =
+            enum_pgversion_dispatch!(&self.checkpoint, CheckPoint, cp, { cp.nextMulti });
+        if offset_page_precedes(next_multi / per_page, cutoff_page) {
+            info!("could not truncate directory pg_multixact/offsets: apparent wraparound");
+            return Ok(());
+        }
+        for segno in modification
+            .tline
+            .list_slru_segments(
+                SlruKind::MultiXactOffsets,
+                Version::Modified(modification),
+                ctx,
+            )
+            .await?
+        {
+            let segpage = segno * pg_constants::SLRU_PAGES_PER_SEGMENT;
+            let seg_last_page = segpage + pg_constants::SLRU_PAGES_PER_SEGMENT - 1;
+            if offset_page_precedes(segpage, cutoff_page)
+                && offset_page_precedes(seg_last_page, cutoff_page)
+            {
+                modification
+                    .drop_slru_segment(SlruKind::MultiXactOffsets, segno, ctx)
+                    .await?;
+                trace!("Drop multixact offsets segment {:>04X}", segno);
+            }
+        }
+
         Ok(())
     }
 

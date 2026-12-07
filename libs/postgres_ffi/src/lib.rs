@@ -180,6 +180,7 @@ macro_rules! enum_pgversion {
             }
         }
         $(
+        #[allow(clippy::from_over_into)]
         impl Into<self::$name> for $crate::$md::$t {
             fn into(self) -> self::$name {
                 self::$name::$variant (self)
@@ -256,12 +257,8 @@ impl PgControl {
         };
         let version = u32::from_le_bytes(version.try_into().unwrap());
         Ok(match version {
-            v17::bindings::PG_CONTROL_VERSION => {
-                PgControl::V17(v17::ControlFileData::decode(buf)?)
-            }
-            v19::bindings::PG_CONTROL_VERSION => {
-                PgControl::V19(v19::ControlFileData::decode(buf)?)
-            }
+            v17::bindings::PG_CONTROL_VERSION => PgControl::V17(v17::ControlFileData::decode(buf)?),
+            v19::bindings::PG_CONTROL_VERSION => PgControl::V19(v19::ControlFileData::decode(buf)?),
             other => anyhow::bail!("unsupported pg_control version {other}"),
         })
     }

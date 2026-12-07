@@ -100,7 +100,7 @@ impl MetadataRecord {
             }
             pg_constants::RM_CLOG_ID => Self::decode_clog_record(&mut buf, decoded, pg_version)?,
             pg_constants::RM_XACT_ID => {
-                Self::decode_xact_record(&mut buf, decoded, next_record_lsn)?
+                Self::decode_xact_record(&mut buf, decoded, next_record_lsn, pg_version)?
             }
             pg_constants::RM_MULTIXACT_ID => {
                 Self::decode_multixact_record(&mut buf, decoded, pg_version)?
@@ -512,13 +512,15 @@ impl MetadataRecord {
         buf: &mut Bytes,
         decoded: &DecodedWALRecord,
         lsn: Lsn,
+        pg_version: PgMajorVersion,
     ) -> anyhow::Result<Option<MetadataRecord>> {
         let info = decoded.xl_info & pg_constants::XLOG_XACT_OPMASK;
         let origin_id = decoded.origin_id;
         let xl_xid = decoded.xl_xid;
 
         if info == pg_constants::XLOG_XACT_COMMIT {
-            let parsed = XlXactParsedRecord::decode(buf, decoded.xl_xid, decoded.xl_info);
+            let parsed =
+                XlXactParsedRecord::decode(buf, decoded.xl_xid, decoded.xl_info, pg_version);
             return Ok(Some(MetadataRecord::Xact(XactRecord::Commit(XactCommon {
                 parsed,
                 origin_id,
@@ -526,7 +528,8 @@ impl MetadataRecord {
                 lsn,
             }))));
         } else if info == pg_constants::XLOG_XACT_ABORT {
-            let parsed = XlXactParsedRecord::decode(buf, decoded.xl_xid, decoded.xl_info);
+            let parsed =
+                XlXactParsedRecord::decode(buf, decoded.xl_xid, decoded.xl_info, pg_version);
             return Ok(Some(MetadataRecord::Xact(XactRecord::Abort(XactCommon {
                 parsed,
                 origin_id,
@@ -534,7 +537,8 @@ impl MetadataRecord {
                 lsn,
             }))));
         } else if info == pg_constants::XLOG_XACT_COMMIT_PREPARED {
-            let parsed = XlXactParsedRecord::decode(buf, decoded.xl_xid, decoded.xl_info);
+            let parsed =
+                XlXactParsedRecord::decode(buf, decoded.xl_xid, decoded.xl_info, pg_version);
             return Ok(Some(MetadataRecord::Xact(XactRecord::CommitPrepared(
                 XactCommon {
                     parsed,
@@ -544,7 +548,8 @@ impl MetadataRecord {
                 },
             ))));
         } else if info == pg_constants::XLOG_XACT_ABORT_PREPARED {
-            let parsed = XlXactParsedRecord::decode(buf, decoded.xl_xid, decoded.xl_info);
+            let parsed =
+                XlXactParsedRecord::decode(buf, decoded.xl_xid, decoded.xl_info, pg_version);
             return Ok(Some(MetadataRecord::Xact(XactRecord::AbortPrepared(
                 XactCommon {
                     parsed,
@@ -575,13 +580,18 @@ impl MetadataRecord {
         if info == pg_constants::XLOG_MULTIXACT_ZERO_OFF_PAGE
             || info == pg_constants::XLOG_MULTIXACT_ZERO_MEM_PAGE
         {
-            let pageno = if pg_version < PgMajorVersion::PG17 {
-                buf.get_u32_le()
+            let pageno: u64 = if pg_version < PgMajorVersion::PG17 {
+                buf.get_u32_le() as u64
             } else {
-                buf.get_u64_le() as u32
+                buf.get_u64_le()
             };
-            let segno = pageno / pg_constants::SLRU_PAGES_PER_SEGMENT;
-            let rpageno = pageno % pg_constants::SLRU_PAGES_PER_SEGMENT;
+            // The page number is 64-bit since v17 (members pages can exceed u32
+            // on v19). Split it first; the SLRU segment number in the key is u32.
+            let rpageno = (pageno % pg_constants::SLRU_PAGES_PER_SEGMENT as u64) as u32;
+            let segno = u32::try_from(pageno / pg_constants::SLRU_PAGES_PER_SEGMENT as u64)
+                .map_err(|_| {
+                    anyhow::anyhow!("multixact SLRU page {pageno} is beyond the supported range")
+                })?;
 
             let slru_kind = match info {
                 pg_constants::XLOG_MULTIXACT_ZERO_OFF_PAGE => SlruKind::MultiXactOffsets,
@@ -597,11 +607,17 @@ impl MetadataRecord {
                 },
             ))));
         } else if info == pg_constants::XLOG_MULTIXACT_CREATE_ID {
-            let xlrec = XlMultiXactCreate::decode(buf);
+            let xlrec = XlMultiXactCreate::decode(buf, pg_version);
             return Ok(Some(MetadataRecord::MultiXact(MultiXactRecord::Create(
                 xlrec,
             ))));
         } else if info == pg_constants::XLOG_MULTIXACT_TRUNCATE_ID {
+            if pg_version >= PgMajorVersion::PG19 {
+                let xlrec = XlMultiXactTruncateV19::decode(buf);
+                return Ok(Some(MetadataRecord::MultiXact(
+                    MultiXactRecord::TruncateV19(xlrec),
+                )));
+            }
             let xlrec = XlMultiXactTruncate::decode(buf);
             return Ok(Some(MetadataRecord::MultiXact(MultiXactRecord::Truncate(
                 xlrec,
