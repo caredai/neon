@@ -96,12 +96,16 @@ impl Conf {
             "Running initdb in {:?} with user \"postgres\"",
             self.datadir
         );
-        let output = self
-            .new_pg_command("initdb")?
-            .arg("--pgdata")
+        let mut cmd = self.new_pg_command("initdb")?;
+        cmd.arg("--pgdata")
             .arg(&self.datadir)
-            .args(["--username", "postgres", "--no-instructions", "--no-sync"])
-            .output()?;
+            .args(["--username", "postgres", "--no-instructions", "--no-sync"]);
+        // PostgreSQL 18+ enables data checksums by default; Neon computes run
+        // without them (see postgres_initdb).
+        if self.pg_version >= PgMajorVersion::PG19 {
+            cmd.arg("--no-data-checksums");
+        }
+        let output = cmd.output()?;
         debug!("initdb output: {:?}", output);
         ensure!(
             output.status.success(),

@@ -3345,6 +3345,15 @@ class PgBin:
         self.env = os.environ.copy()
         self.env["LD_LIBRARY_PATH"] = str(self.pg_lib_dir)
 
+    def initdb_args(self) -> list[str]:
+        """Extra initdb arguments for data the pageserver serves.
+
+        PostgreSQL 18+ enables data checksums by default; Neon computes run without them.
+        """
+        if str(self.pg_version).isdigit() and int(self.pg_version) >= 19:
+            return ["--no-data-checksums"]
+        return []
+
     def _fixpath(self, command: list[str]):
         if "/" not in str(command[0]):
             command[0] = str(self.pg_bin_path / command[0])
@@ -3495,7 +3504,9 @@ class VanillaPostgres(PgProtocol):
         self.pg_bin = pg_bin
         self.running = False
         if init:
-            self.pg_bin.run_capture(["initdb", "--pgdata", str(pgdatadir)])
+            self.pg_bin.run_capture(
+                ["initdb", "--pgdata", str(pgdatadir), *self.pg_bin.initdb_args()]
+            )
         self.configure([f"port = {port}\n"])
 
     def enable_tls(self):

@@ -12,6 +12,7 @@ This fixture is used to determine which version of Postgres to use for tests.
 # Inherit PgVersion from str rather than int to make it easier to pass as a command-line argument
 class PgVersion(StrEnum):
     V17 = "17"
+    V19 = "19"
 
     # Postgres Version for tests that uses `fixtures.utils.run_only_on_default_postgres`
     DEFAULT = V17
