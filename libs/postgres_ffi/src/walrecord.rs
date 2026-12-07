@@ -179,6 +179,9 @@ pub struct DecodedBkpBlock {
     //in_use: bool,
 
     /* Identify the block this refers to */
+    /// The block reference id in the record. PostgreSQL 19 heap records use
+    /// sparse ids (UPDATE: 0 new heap, 1 old heap, 2 new VM, 3 old VM).
+    pub block_id: u8,
     pub rnode_spcnode: u32,
     pub rnode_dbnode: u32,
     pub rnode_relnode: u32,
@@ -336,6 +339,7 @@ pub fn decode_wal_record(
             0..=pg_constants::XLR_MAX_BLOCK_ID => {
                 /* XLogRecordBlockHeader */
                 let mut blk = DecodedBkpBlock::new();
+                blk.block_id = block_id;
 
                 if block_id <= max_block_id {
                     // TODO

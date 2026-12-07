@@ -115,6 +115,38 @@ pub(crate) fn apply_in_neon(
                 }
             }
         }
+        NeonWalRecord::ClearVisibilityMapFlagsV2 {
+            new_heap_blkno,
+            old_heap_blkno,
+            flags,
+        } => {
+            let (rel, blknum) = key.to_rel_block().context("invalid record")?;
+            assert!(
+                rel.forknum == VISIBILITYMAP_FORKNUM,
+                "ClearVisibilityMapFlagsV2 record on unexpected rel {rel}"
+            );
+            let mut changed = false;
+            for heap_blkno in [*new_heap_blkno, *old_heap_blkno].into_iter().flatten() {
+                let map_block = pg_constants::HEAPBLK_TO_MAPBLOCK(heap_blkno);
+                let map_byte = pg_constants::HEAPBLK_TO_MAPBYTE(heap_blkno) as usize;
+                let map_offset = pg_constants::HEAPBLK_TO_OFFSET(heap_blkno);
+                anyhow::ensure!(
+                    map_block == blknum,
+                    "heap block {heap_blkno} is not on VM block {blknum}"
+                );
+                let map = &mut page[pg_constants::MAXALIGN_SIZE_OF_PAGE_HEADER_DATA..];
+                let mask = flags << map_offset;
+                if map[map_byte] & mask != 0 {
+                    map[map_byte] &= !mask;
+                    changed = true;
+                }
+            }
+            // visibilitymap_clear() returns whether it cleared a bit, and
+            // heap_xlog_vm_clear() sets the LSN only then.
+            if changed && !postgres_ffi::page_is_new(page) {
+                postgres_ffi::page_set_lsn(page, lsn);
+            }
+        }
         // Non-relational WAL records are handled here, with custom code that has the
         // same effects as the corresponding Postgres WAL redo function.
         NeonWalRecord::ClogSetCommitted { xids, timestamp } => {
@@ -458,5 +490,87 @@ mod tests {
             0xABCD
         );
         assert_eq!(page[flagsoff + slot], 3);
+    }
+
+    fn vm_key(blkno: u32) -> Key {
+        pageserver_api::key::rel_block_to_key(
+            pageserver_api::reltag::RelTag {
+                spcnode: 1663,
+                dbnode: 5,
+                relnode: 16384,
+                forknum: VISIBILITYMAP_FORKNUM,
+            },
+            blkno,
+        )
+    }
+
+    /// An initialized VM page (non-zero pd_upper) with every bit set.
+    fn full_vm_page() -> BytesMut {
+        let mut page = zero_page();
+        page[pg_constants::MAXALIGN_SIZE_OF_PAGE_HEADER_DATA..].fill(0xFF);
+        // pd_lower / pd_upper, so that page_is_new() is false.
+        LittleEndian::write_u16(&mut page[12..14], 24);
+        LittleEndian::write_u16(&mut page[14..16], BLCKSZ);
+        postgres_ffi::page_set_lsn(&mut page, Lsn(0x8));
+        page
+    }
+
+    fn vm_bits(page: &[u8], heap_blkno: u32) -> u8 {
+        let byte = pg_constants::HEAPBLK_TO_MAPBYTE(heap_blkno) as usize;
+        let off = pg_constants::HEAPBLK_TO_OFFSET(heap_blkno);
+        (page[pg_constants::MAXALIGN_SIZE_OF_PAGE_HEADER_DATA + byte] >> off) & 0x3
+    }
+
+    #[test]
+    fn clear_vm_flags_v2_clears_and_sets_lsn() {
+        let mut page = full_vm_page();
+        let rec = NeonWalRecord::ClearVisibilityMapFlagsV2 {
+            new_heap_blkno: Some(3),
+            old_heap_blkno: Some(7),
+            flags: pg_constants::VISIBILITYMAP_VALID_BITS,
+        };
+        apply_in_neon(&rec, Lsn(0x10), vm_key(0), &mut page).unwrap();
+        assert_eq!(vm_bits(&page, 3), 0);
+        assert_eq!(vm_bits(&page, 7), 0);
+        assert_eq!(vm_bits(&page, 4), 0x3);
+        assert_eq!(postgres_ffi::page_get_lsn(&page), Lsn(0x10));
+
+        // LOCK clears only ALL_FROZEN.
+        let rec = NeonWalRecord::ClearVisibilityMapFlagsV2 {
+            new_heap_blkno: Some(4),
+            old_heap_blkno: None,
+            flags: pg_constants::VISIBILITYMAP_ALL_FROZEN,
+        };
+        apply_in_neon(&rec, Lsn(0x20), vm_key(0), &mut page).unwrap();
+        assert_eq!(vm_bits(&page, 4), pg_constants::VISIBILITYMAP_ALL_VISIBLE);
+        assert_eq!(postgres_ffi::page_get_lsn(&page), Lsn(0x20));
+    }
+
+    /// heap_xlog_vm_clear() leaves the LSN alone when no bit was set.
+    #[test]
+    fn clear_vm_flags_v2_noop_keeps_lsn() {
+        let mut page = full_vm_page();
+        let rec = NeonWalRecord::ClearVisibilityMapFlagsV2 {
+            new_heap_blkno: Some(3),
+            old_heap_blkno: None,
+            flags: pg_constants::VISIBILITYMAP_VALID_BITS,
+        };
+        apply_in_neon(&rec, Lsn(0x10), vm_key(0), &mut page).unwrap();
+        apply_in_neon(&rec, Lsn(0x20), vm_key(0), &mut page).unwrap();
+        assert_eq!(postgres_ffi::page_get_lsn(&page), Lsn(0x10));
+    }
+
+    #[test]
+    fn clear_vm_flags_v2_wrong_vm_block() {
+        let mut page = full_vm_page();
+        let heap_blkno = pg_constants::HEAPBLOCKS_PER_PAGE + 1;
+        let rec = NeonWalRecord::ClearVisibilityMapFlagsV2 {
+            new_heap_blkno: Some(heap_blkno),
+            old_heap_blkno: None,
+            flags: pg_constants::VISIBILITYMAP_VALID_BITS,
+        };
+        assert!(apply_in_neon(&rec, Lsn(0x10), vm_key(0), &mut page).is_err());
+        apply_in_neon(&rec, Lsn(0x10), vm_key(1), &mut page).unwrap();
+        assert_eq!(vm_bits(&page, heap_blkno), 0);
     }
 }

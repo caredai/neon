@@ -22,6 +22,15 @@ use crate::models::InterpretedWalRecord;
 use crate::models::record::NeonWalRecord;
 use crate::models::value::Value;
 
+/// What a PostgreSQL 19 heap record's VM block reference clears.
+#[derive(Clone, Copy)]
+enum VmClearKind {
+    /// INSERT, DELETE, MULTI_INSERT, LOCK, LOCK_UPDATED: the heap block of ref 0.
+    Plain { flags: u8 },
+    /// UPDATE and HOT_UPDATE: VM_NEW (ref 2) or VM_OLD (ref 3).
+    Update { old_all_visible_cleared: bool },
+}
+
 static ZERO_PAGE: Bytes = Bytes::from_static(&[0u8; BLCKSZ as usize]);
 
 /// Accompanying metadata for the batch
@@ -223,6 +232,8 @@ impl SerializedValueBatch {
                     assert_eq!(image.len(), BLCKSZ as usize);
 
                     Value::Image(image.freeze())
+                } else if let Some(rec) = Self::v19_vm_clear_record(&decoded, blk, pg_version) {
+                    Value::WalRecord(rec)
                 } else {
                     Value::WalRecord(NeonWalRecord::Postgres {
                         will_init: blk.will_init || blk.apply_image,
@@ -308,15 +319,148 @@ impl SerializedValueBatch {
         blk: &DecodedBkpBlock,
         pg_version: PgMajorVersion,
     ) -> bool {
+        let is_fpi_record = decoded.xl_rmid == pg_constants::RM_XLOG_ID
+            && (decoded.xl_info == pg_constants::XLOG_FPI
+                || decoded.xl_info == pg_constants::XLOG_FPI_FOR_HINT);
         blk.apply_image
             && blk.has_image
-            && decoded.xl_rmid == pg_constants::RM_XLOG_ID
-            && (decoded.xl_info == pg_constants::XLOG_FPI
-            || decoded.xl_info == pg_constants::XLOG_FPI_FOR_HINT)
+            && (is_fpi_record || Self::v19_heap_vm_clear_kind(decoded, blk, pg_version).is_some())
             // compression of WAL is not yet supported: fall back to storing the original WAL record
             && !postgres_ffi::bkpimage_is_compressed(blk.bimg_info, pg_version)
             // do not materialize null pages because them most likely be soon replaced with real data
             && blk.bimg_len != 0
+    }
+
+    /// Classify a visibility map block reference of a PostgreSQL 19 heap record
+    /// (pg19-wal-format §4.3). Returns `None` for anything that is not a VM
+    /// block reference that only clears bits: the caller then stores the record
+    /// for walredo. COPY FREEZE (a MULTI_INSERT with `XLH_INSERT_ALL_FROZEN_SET`)
+    /// sets bits through its VM reference, so it also returns `None`, as do
+    /// PRUNE records, which set bits too.
+    fn v19_heap_vm_clear_kind(
+        decoded: &DecodedWALRecord,
+        blk: &DecodedBkpBlock,
+        pg_version: PgMajorVersion,
+    ) -> Option<VmClearKind> {
+        if pg_version < PgMajorVersion::PG19
+            || blk.forknum != postgres_ffi_types::forknum::VISIBILITYMAP_FORKNUM
+        {
+            return None;
+        }
+        let info = decoded.xl_info & pg_constants::XLOG_HEAP_OPMASK;
+        let main_data = decoded.record.get(decoded.main_data_offset..)?;
+        let multi_insert_sets_vm = || {
+            // `flags` is the first byte of xl_heap_multi_insert and of
+            // xl_neon_heap_multi_insert.
+            main_data
+                .first()
+                .is_none_or(|flags| flags & pg_constants::XLH_INSERT_ALL_FROZEN_SET != 0)
+        };
+        // `flags` is at byte 7 of xl_heap_update and of xl_neon_heap_update.
+        let update_flags = || main_data.get(7).copied();
+        let kind = match (decoded.xl_rmid, info) {
+            (pg_constants::RM_HEAP_ID, pg_constants::XLOG_HEAP_INSERT)
+            | (pg_constants::RM_HEAP_ID, pg_constants::XLOG_HEAP_DELETE)
+            | (pg_constants::RM_NEON_ID, pg_constants::XLOG_NEON_HEAP_INSERT)
+            | (pg_constants::RM_NEON_ID, pg_constants::XLOG_NEON_HEAP_DELETE) => {
+                VmClearKind::Plain {
+                    flags: pg_constants::VISIBILITYMAP_VALID_BITS,
+                }
+            }
+            (pg_constants::RM_HEAP2_ID, pg_constants::XLOG_HEAP2_MULTI_INSERT)
+            | (pg_constants::RM_NEON_ID, pg_constants::XLOG_NEON_HEAP_MULTI_INSERT) => {
+                if multi_insert_sets_vm() {
+                    return None;
+                }
+                VmClearKind::Plain {
+                    flags: pg_constants::VISIBILITYMAP_VALID_BITS,
+                }
+            }
+            (pg_constants::RM_HEAP_ID, pg_constants::XLOG_HEAP_LOCK)
+            | (pg_constants::RM_HEAP2_ID, pg_constants::XLOG_HEAP2_LOCK_UPDATED)
+            | (pg_constants::RM_NEON_ID, pg_constants::XLOG_NEON_HEAP_LOCK) => VmClearKind::Plain {
+                flags: pg_constants::VISIBILITYMAP_ALL_FROZEN,
+            },
+            (pg_constants::RM_HEAP_ID, pg_constants::XLOG_HEAP_UPDATE)
+            | (pg_constants::RM_HEAP_ID, pg_constants::XLOG_HEAP_HOT_UPDATE)
+            | (pg_constants::RM_NEON_ID, pg_constants::XLOG_NEON_HEAP_UPDATE)
+            | (pg_constants::RM_NEON_ID, pg_constants::XLOG_NEON_HEAP_HOT_UPDATE) => {
+                VmClearKind::Update {
+                    old_all_visible_cleared: update_flags()?
+                        & pg_constants::XLH_UPDATE_OLD_ALL_VISIBLE_CLEARED
+                        != 0,
+                }
+            }
+            _ => return None,
+        };
+        // The VM reference ids these records use (HEAP_*_BLKREF_VM): 1, or
+        // 2 (VM_NEW) / 3 (VM_OLD) for UPDATE.
+        let expected = match kind {
+            VmClearKind::Plain { .. } => blk.block_id == 1,
+            VmClearKind::Update { .. } => blk.block_id == 2 || blk.block_id == 3,
+        };
+        expected.then_some(kind)
+    }
+
+    /// For a PostgreSQL 19 heap record's VM block reference that has no image
+    /// to restore, build the record that clears the bits in Rust, as
+    /// `heap_xlog_vm_clear()` and `heap_xlog_update()` do. Returns `None` if the
+    /// block must be stored as an image or replayed by walredo instead.
+    fn v19_vm_clear_record(
+        decoded: &DecodedWALRecord,
+        blk: &DecodedBkpBlock,
+        pg_version: PgMajorVersion,
+    ) -> Option<NeonWalRecord> {
+        let kind = Self::v19_heap_vm_clear_kind(decoded, blk, pg_version)?;
+        if blk.apply_image {
+            // Either taken as an image above, or compressed / empty: walredo.
+            return None;
+        }
+        let heap_block = |id: u8| {
+            decoded.blocks.iter().find(|b| {
+                b.block_id == id
+                    && b.forknum == postgres_ffi_types::forknum::MAIN_FORKNUM
+                    && b.rnode_spcnode == blk.rnode_spcnode
+                    && b.rnode_dbnode == blk.rnode_dbnode
+                    && b.rnode_relnode == blk.rnode_relnode
+            })
+        };
+        let new_heap = heap_block(0)?.blkno;
+        let on_this_vm_page =
+            |heap_blkno: u32| pg_constants::HEAPBLK_TO_MAPBLOCK(heap_blkno) == blk.blkno;
+        let (new_heap_blkno, old_heap_blkno, flags) = match kind {
+            VmClearKind::Plain { flags } => (Some(new_heap), None, flags),
+            VmClearKind::Update {
+                old_all_visible_cleared,
+            } => {
+                // The old heap page is ref 1 if the tuple moved to another page,
+                // otherwise ref 0 (heap_xlog_update).
+                let old_heap = heap_block(1).map(|b| b.blkno).unwrap_or(new_heap);
+                if blk.block_id == 2 {
+                    // VM_NEW: also clears the old heap page's bits when they are
+                    // on this VM page (the visibilitymap_pin_ok() check).
+                    let old =
+                        (old_all_visible_cleared && on_this_vm_page(old_heap)).then_some(old_heap);
+                    (Some(new_heap), old, pg_constants::VISIBILITYMAP_VALID_BITS)
+                } else {
+                    (None, Some(old_heap), pg_constants::VISIBILITYMAP_VALID_BITS)
+                }
+            }
+        };
+        // A heap block whose bits are not on this VM page means we misread the
+        // record: let walredo replay it instead.
+        if !new_heap_blkno
+            .into_iter()
+            .chain(old_heap_blkno)
+            .all(on_this_vm_page)
+        {
+            return None;
+        }
+        Some(NeonWalRecord::ClearVisibilityMapFlagsV2 {
+            new_heap_blkno,
+            old_heap_blkno,
+            flags,
+        })
     }
 
     /// Encode a list of values and metadata into a serialized batch
@@ -881,5 +1025,179 @@ mod tests {
 
         batch.zero_gaps(gaps.clone());
         validate_batch(&batch, &values, Some(&gaps));
+    }
+
+    mod v19_vm {
+        use postgres_ffi::walrecord::{DecodedBkpBlock, DecodedWALRecord};
+        use postgres_ffi_types::forknum::{MAIN_FORKNUM, VISIBILITYMAP_FORKNUM};
+
+        use super::*;
+
+        fn blk(block_id: u8, forknum: u8, blkno: u32) -> DecodedBkpBlock {
+            let mut b = DecodedBkpBlock::new();
+            b.block_id = block_id;
+            b.rnode_spcnode = 1663;
+            b.rnode_dbnode = 5;
+            b.rnode_relnode = 16384;
+            b.forknum = forknum;
+            b.blkno = blkno;
+            b
+        }
+
+        /// A record whose main data is `main_data`, with the given blocks.
+        fn rec(
+            rmid: u8,
+            info: u8,
+            main_data: &[u8],
+            blocks: Vec<DecodedBkpBlock>,
+        ) -> DecodedWALRecord {
+            DecodedWALRecord {
+                xl_xid: 0,
+                xl_info: info,
+                xl_rmid: rmid,
+                record: Bytes::copy_from_slice(main_data),
+                blocks,
+                main_data_offset: 0,
+                origin_id: 0,
+            }
+        }
+
+        fn classify(d: &DecodedWALRecord, i: usize, v: PgMajorVersion) -> Option<NeonWalRecord> {
+            SerializedValueBatch::v19_vm_clear_record(d, &d.blocks[i], v)
+        }
+
+        #[test]
+        fn insert_clears_ref0_heap_block() {
+            let d = rec(
+                pg_constants::RM_HEAP_ID,
+                pg_constants::XLOG_HEAP_INSERT,
+                &[0; 4],
+                vec![blk(0, MAIN_FORKNUM, 9), blk(1, VISIBILITYMAP_FORKNUM, 0)],
+            );
+            assert_eq!(
+                classify(&d, 1, PgMajorVersion::PG19),
+                Some(NeonWalRecord::ClearVisibilityMapFlagsV2 {
+                    new_heap_blkno: Some(9),
+                    old_heap_blkno: None,
+                    flags: pg_constants::VISIBILITYMAP_VALID_BITS,
+                })
+            );
+            // Not before v19, and never for the heap block itself.
+            assert_eq!(classify(&d, 1, PgMajorVersion::PG17), None);
+            assert_eq!(classify(&d, 0, PgMajorVersion::PG19), None);
+        }
+
+        #[test]
+        fn lock_clears_all_frozen_only() {
+            let d = rec(
+                pg_constants::RM_NEON_ID,
+                pg_constants::XLOG_NEON_HEAP_LOCK,
+                &[0; 8],
+                vec![blk(0, MAIN_FORKNUM, 2), blk(1, VISIBILITYMAP_FORKNUM, 0)],
+            );
+            assert_eq!(
+                classify(&d, 1, PgMajorVersion::PG19),
+                Some(NeonWalRecord::ClearVisibilityMapFlagsV2 {
+                    new_heap_blkno: Some(2),
+                    old_heap_blkno: None,
+                    flags: pg_constants::VISIBILITYMAP_ALL_FROZEN,
+                })
+            );
+        }
+
+        /// COPY FREEZE sets VM bits: walredo must replay it.
+        #[test]
+        fn copy_freeze_goes_to_walredo() {
+            let mut d = rec(
+                pg_constants::RM_HEAP2_ID,
+                pg_constants::XLOG_HEAP2_MULTI_INSERT,
+                &[pg_constants::XLH_INSERT_ALL_FROZEN_SET, 0, 0, 0],
+                vec![blk(0, MAIN_FORKNUM, 0), blk(1, VISIBILITYMAP_FORKNUM, 0)],
+            );
+            assert_eq!(classify(&d, 1, PgMajorVersion::PG19), None);
+            d.record = Bytes::from_static(&[pg_constants::XLH_INSERT_ALL_VISIBLE_CLEARED, 0, 0, 0]);
+            assert!(classify(&d, 1, PgMajorVersion::PG19).is_some());
+        }
+
+        #[test]
+        fn update_vm_new_and_old() {
+            let mut main = [0u8; 16];
+            main[7] = pg_constants::XLH_UPDATE_OLD_ALL_VISIBLE_CLEARED;
+            let d = rec(
+                pg_constants::RM_HEAP_ID,
+                pg_constants::XLOG_HEAP_UPDATE,
+                &main,
+                vec![
+                    blk(0, MAIN_FORKNUM, 5),
+                    blk(1, MAIN_FORKNUM, 3),
+                    blk(2, VISIBILITYMAP_FORKNUM, 0),
+                ],
+            );
+            // Both heap pages map to VM block 0: VM_NEW clears both.
+            assert_eq!(
+                classify(&d, 2, PgMajorVersion::PG19),
+                Some(NeonWalRecord::ClearVisibilityMapFlagsV2 {
+                    new_heap_blkno: Some(5),
+                    old_heap_blkno: Some(3),
+                    flags: pg_constants::VISIBILITYMAP_VALID_BITS,
+                })
+            );
+
+            // The old page on another VM page: VM_NEW clears the new one,
+            // VM_OLD the old one.
+            let old = pg_constants::HEAPBLOCKS_PER_PAGE + 3;
+            let d = rec(
+                pg_constants::RM_HEAP_ID,
+                pg_constants::XLOG_HEAP_UPDATE,
+                &main,
+                vec![
+                    blk(0, MAIN_FORKNUM, 5),
+                    blk(1, MAIN_FORKNUM, old),
+                    blk(2, VISIBILITYMAP_FORKNUM, 0),
+                    blk(3, VISIBILITYMAP_FORKNUM, 1),
+                ],
+            );
+            assert_eq!(
+                classify(&d, 2, PgMajorVersion::PG19),
+                Some(NeonWalRecord::ClearVisibilityMapFlagsV2 {
+                    new_heap_blkno: Some(5),
+                    old_heap_blkno: None,
+                    flags: pg_constants::VISIBILITYMAP_VALID_BITS,
+                })
+            );
+            assert_eq!(
+                classify(&d, 3, PgMajorVersion::PG19),
+                Some(NeonWalRecord::ClearVisibilityMapFlagsV2 {
+                    new_heap_blkno: None,
+                    old_heap_blkno: Some(old),
+                    flags: pg_constants::VISIBILITYMAP_VALID_BITS,
+                })
+            );
+        }
+
+        /// A VM reference that holds an image is stored as that image.
+        #[test]
+        fn vm_ref_with_image_is_image() {
+            let mut d = rec(
+                pg_constants::RM_HEAP_ID,
+                pg_constants::XLOG_HEAP_DELETE,
+                &[0; 8],
+                vec![blk(0, MAIN_FORKNUM, 1), blk(1, VISIBILITYMAP_FORKNUM, 0)],
+            );
+            d.blocks[1].has_image = true;
+            d.blocks[1].apply_image = true;
+            d.blocks[1].bimg_len = BLCKSZ;
+            assert!(SerializedValueBatch::block_is_image(
+                &d,
+                &d.blocks[1],
+                PgMajorVersion::PG19
+            ));
+            assert_eq!(classify(&d, 1, PgMajorVersion::PG19), None);
+            assert!(!SerializedValueBatch::block_is_image(
+                &d,
+                &d.blocks[1],
+                PgMajorVersion::PG17
+            ));
+        }
     }
 }

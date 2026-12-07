@@ -60,6 +60,14 @@ pub enum NeonWalRecord {
         moff: u64,
         members: Vec<MultiXactMember>,
     },
+    /// Clear visibility map bits on PostgreSQL 19, as `heap_xlog_vm_clear()`
+    /// does: unlike [`NeonWalRecord::ClearVisibilityMapFlags`], the page LSN
+    /// is set only if a bit actually changed.
+    ClearVisibilityMapFlagsV2 {
+        new_heap_blkno: Option<u32>,
+        old_heap_blkno: Option<u32>,
+        flags: u8,
+    },
 
     /// A testing record for unit testing purposes. It supports append data to an existing image, or clear it.
     #[cfg(feature = "testing")]
