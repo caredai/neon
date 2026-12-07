@@ -1443,17 +1443,42 @@ impl WalIngest {
         let RawXlogRecord { info, lsn, mut buf } = raw_record;
         let pg_version = modification.tline.pg_version;
 
+        // xl_parameter_change and xl_end_of_recovery have the same layout in
+        // PostgreSQL 17 and 19, so the v17 decoders serve both.
         if info == pg_constants::XLOG_PARAMETER_CHANGE {
-            if let CheckPoint::V17(cp) = &mut self.checkpoint {
-                let rec = v17::XlParameterChange::decode(&mut buf);
+            let rec = v17::XlParameterChange::decode(&mut buf);
+            enum_pgversion_dispatch!(&mut self.checkpoint, CheckPoint, cp, {
                 cp.wal_level = rec.wal_level;
-                self.checkpoint_modified = true;
-            }
+            });
+            self.checkpoint_modified = true;
+            return Ok(());
         } else if info == pg_constants::XLOG_END_OF_RECOVERY {
-            if let CheckPoint::V17(cp) = &mut self.checkpoint {
-                let rec = v17::XlEndOfRecovery::decode(&mut buf);
+            let rec = v17::XlEndOfRecovery::decode(&mut buf);
+            enum_pgversion_dispatch!(&mut self.checkpoint, CheckPoint, cp, {
                 cp.wal_level = rec.wal_level;
-                self.checkpoint_modified = true;
+            });
+            self.checkpoint_modified = true;
+            return Ok(());
+        }
+
+        if let CheckPoint::V19(cp) = &mut self.checkpoint {
+            // The compute starts from the pageserver's copy of the checkpoint, and
+            // PostgreSQL 19 reads the logical decoding status from it at startup
+            // (StartupLogicalDecodingStatus). Track it the way xlog_redo does.
+            if info == postgres_ffi::v19::bindings::XLOG_LOGICAL_DECODING_STATUS_CHANGE {
+                let enabled = buf.get_u8() != 0;
+                if cp.logicalDecodingEnabled != enabled {
+                    cp.logicalDecodingEnabled = enabled;
+                    self.checkpoint_modified = true;
+                }
+                return Ok(());
+            } else if info == pg_constants::XLOG_CHECKPOINT_ONLINE
+                || info == pg_constants::XLOG_CHECKPOINT_SHUTDOWN
+            {
+                let mut checkpoint_bytes = [0u8; postgres_ffi::v19::xlog_utils::SIZEOF_CHECKPOINT];
+                buf.clone().copy_to_slice(&mut checkpoint_bytes);
+                let xlog_checkpoint = postgres_ffi::v19::CheckPoint::decode(&checkpoint_bytes)?;
+                cp.logicalDecodingEnabled = xlog_checkpoint.logicalDecodingEnabled;
             }
         }
 
