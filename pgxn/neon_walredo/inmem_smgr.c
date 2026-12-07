@@ -25,6 +25,7 @@
 #include "storage/buf_internals.h"
 #include RELFILEINFO_HDR
 #include "storage/smgr.h"
+#include "port/pg_iovec.h"
 
 #if PG_VERSION_NUM >= 150000
 #include "access/xlogutils.h"
@@ -361,8 +362,48 @@ inmem_registersync(SMgrRelation reln, ForkNumber forknum)
 }
 #endif
 
+#if PG_MAJORVERSION_NUM >= 19
+static uint32
+inmem_maxcombine(SMgrRelation reln, ForkNumber forknum, BlockNumber blocknum)
+{
+	return PG_IOV_MAX;
+}
+
+/*
+ * TODO(pg19-dev-plan N6): reads through the PG 18+ AIO interface. Until then
+ * WAL redo on v19 fails if it has to read a page that is not in a buffer.
+ */
+static void
+inmem_startreadv(PgAioHandle *ioh, SMgrRelation reln, ForkNumber forknum,
+				 BlockNumber blocknum, void **buffers, BlockNumber nblocks)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 errmsg("inmem_smgr: asynchronous reads are not implemented yet")));
+}
+
+static int
+inmem_fd(SMgrRelation reln, ForkNumber forknum, BlockNumber blocknum, uint32 *off)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 errmsg("inmem_smgr: relations have no file descriptor")));
+	return -1;					/* keep compiler quiet */
+}
+
+/* WAL redo keeps every relation in memory */
+static bool
+inmem_owns(RelFileLocator rlocator, ProcNumber backend, char relpersistence)
+{
+	return true;
+}
+#endif
+
 static const struct f_smgr inmem_smgr =
 {
+#if PG_MAJORVERSION_NUM >= 19
+	.smgr_name = "inmem",
+#endif
 	.smgr_init = inmem_init,
 	.smgr_shutdown = NULL,
 	.smgr_open = inmem_open,
@@ -392,12 +433,32 @@ static const struct f_smgr inmem_smgr =
 	.smgr_registersync = inmem_registersync,
 #endif
 
+#if PG_MAJORVERSION_NUM >= 19
+	.smgr_maxcombine = inmem_maxcombine,
+	.smgr_startreadv = inmem_startreadv,
+	.smgr_fd = inmem_fd,
+	.smgr_owns = inmem_owns,
+#else
 	.smgr_start_unlogged_build = NULL,
 	.smgr_finish_unlogged_build_phase_1 = NULL,
 	.smgr_end_unlogged_build = NULL,
 	.smgr_read_slru_segment = NULL,
+#endif
 };
 
+void
+install_inmem_smgr(void)
+{
+#if PG_MAJORVERSION_NUM >= 19
+	/* registered last, so it takes precedence over md.c */
+	(void) smgrregister(&inmem_smgr);
+#else
+	smgr_hook = smgr_inmem;
+	smgr_init_hook = smgr_init_inmem;
+#endif
+}
+
+#if PG_MAJORVERSION_NUM < 19
 const f_smgr *
 smgr_inmem(ProcNumber backend, NRelFileInfo rinfo)
 {
@@ -410,7 +471,8 @@ smgr_inmem(ProcNumber backend, NRelFileInfo rinfo)
 }
 
 void
-smgr_init_inmem()
+smgr_init_inmem(void)
 {
 	inmem_init();
 }
+#endif

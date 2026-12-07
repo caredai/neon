@@ -577,7 +577,7 @@ pageserver_connect(shardno_t shard_no, int elevel)
 		}
 		shard->state = PS_Connecting_Startup;
 	}
-	/* FALLTHROUGH */
+	pg_fallthrough;
 	case PS_Connecting_Startup:
 	{
 		char	   *pagestream_query;
@@ -722,7 +722,7 @@ pageserver_connect(shardno_t shard_no, int elevel)
 
 		shard->state = PS_Connecting_PageStream;
 	}
-	/* FALLTHROUGH */
+	pg_fallthrough;
 	case PS_Connecting_PageStream:
 	{
 		neon_shard_log(shard_no, DEBUG5, "Connection state: Connecting_PageStream");
@@ -773,7 +773,7 @@ pageserver_connect(shardno_t shard_no, int elevel)
 		INSTR_TIME_SET_ZERO(shard->receive_last_log_time);
 		shard->receive_logged = false;
 	}
-	/* FALLTHROUGH */
+	pg_fallthrough;
 	case PS_Connected:
 		/*
 		 * We successfully connected. Future connections to this PageServer
@@ -1056,7 +1056,7 @@ static uint64 first_recorded_refresh_error_usec = 0;
 // is already in the configuration state. The function returns true if the caller needs to cancel the
 // current query to avoid dead/live lock.
 static bool
-hadron_request_configuration_refresh() {
+hadron_request_configuration_refresh(void) {
 	static CURL	   *handle = NULL;
 	CURLcode	res;
 	char	   *compute_ctl_url;
@@ -1646,9 +1646,7 @@ pg_init_libpagestore(void)
 	if (pageserver_connstring[0])
 	{
 		neon_log(PageStoreTrace, "set neon_smgr hook");
-		smgr_hook = smgr_neon;
-		smgr_init_hook = smgr_init_neon;
-		dbsize_hook = neon_dbsize;
+		neon_install_smgr();
 	}
 
 	memset(page_servers, 0, sizeof(page_servers));

@@ -17,12 +17,16 @@
 
 #include "neon_pgversioncompat.h"
 
+#include "access/htup_details.h"
 #include "access/parallel.h"
 #include "access/xlog.h"
+#include "catalog/pg_type.h"
+#include "executor/instrument.h"
 #include "funcapi.h"
 #include "miscadmin.h"
 #include "common/hashfn.h"
 #include "pgstat.h"
+#include "port/pg_bitutils.h"
 #include "port/pg_iovec.h"
 #include "postmaster/bgworker.h"
 #include "postmaster/interrupt.h"
@@ -36,7 +40,9 @@
 #include "storage/procsignal.h"
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"
+#if PG_MAJORVERSION_NUM < 19
 #include "utils/dynahash.h"
+#endif
 #include "utils/guc.h"
 
 #if PG_VERSION_NUM >= 150000
@@ -364,7 +370,7 @@ LfcShmemInit(void)
 		 * n_chunks+1 because we add new element to hash table before eviction
 		 * of victim
 		 */
-		lfc_hash = ShmemInitHash("lfc_hash",
+		lfc_hash = NeonShmemInitHash("lfc_hash",
 								 n_chunks + 1, n_chunks + 1,
 								 &info,
 								 HASH_ELEM | HASH_BLOBS);
@@ -747,7 +753,7 @@ lfc_prewarm(FileCacheState* fcs, uint32 n_workers)
 	fcs_size = VARSIZE(fcs);
 	if (FILE_CACHE_STATE_SIZE(fcs) != fcs_size)
 	{
-		elog(ERROR, "LFC: Invalid file cache state size: %u vs. %u", (unsigned)FILE_CACHE_STATE_SIZE(fcs), VARSIZE(fcs));
+		elog(ERROR, "LFC: Invalid file cache state size: %u vs. %u", (unsigned)FILE_CACHE_STATE_SIZE(fcs), (unsigned) VARSIZE(fcs));
 	}
 
 	fcs_chunk_size_log = fcs->chunk_size_log;

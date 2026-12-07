@@ -172,7 +172,51 @@ extern TimeLineID GetWALInsertionTimeLine(void);
 #endif
 
 /* format codes not present in PG17-; but available in PG18+ */
+#ifndef INT64_HEX_FORMAT
+#if PG_MAJORVERSION_NUM >= 19
+/* PG 19 removed INT64_MODIFIER and uses <inttypes.h> macros */
+#define INT64_HEX_FORMAT "%" PRIx64
+#define UINT64_HEX_FORMAT "%" PRIx64
+#else
 #define INT64_HEX_FORMAT "%" INT64_MODIFIER "x"
 #define UINT64_HEX_FORMAT "%" INT64_MODIFIER "x"
+#endif
+#endif
+
+/* PG 19 ShmemInitHash() takes a single size (init_size == max_size) */
+#if PG_MAJORVERSION_NUM >= 19
+#define NeonShmemInitHash(name, init_size, max_size, infoP, hash_flags) \
+	ShmemInitHash(name, max_size, infoP, hash_flags)
+#else
+#define NeonShmemInitHash(name, init_size, max_size, infoP, hash_flags) \
+	ShmemInitHash(name, init_size, max_size, infoP, hash_flags)
+#endif
+
+/* PG 19 builds with -Wimplicit-fallthrough=5, which ignores comments */
+#ifndef pg_fallthrough
+#if defined(__GNUC__) || defined(__clang__)
+#define pg_fallthrough __attribute__((fallthrough))
+#else
+#define pg_fallthrough
+#endif
+#endif
+
+/* PG 19 removed PointerIsValid() */
+#ifndef PointerIsValid
+#define PointerIsValid(pointer) ((const void *) (pointer) != NULL)
+#endif
+
+/* PG 19 renamed AssertVariableIsOfType() */
+#if PG_MAJORVERSION_NUM >= 19 && !defined(AssertVariableIsOfType)
+#define AssertVariableIsOfType(varname, typename) \
+	StaticAssertVariableIsOfType(varname, typename)
+#endif
+
+/* PG 19 removed the bits8/bits16/bits32 typedefs (bab2f27eaaa) */
+#if PG_MAJORVERSION_NUM >= 19
+typedef uint8 bits8;
+typedef uint16 bits16;
+typedef uint32 bits32;
+#endif
 
 #endif							/* NEON_PGVERSIONCOMPAT_H */

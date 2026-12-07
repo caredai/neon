@@ -26,9 +26,11 @@
 #include <curl/curl.h>
 #include <unistd.h>
 
+#include "access/htup_details.h"
 #include "access/xact.h"
 #include "catalog/pg_authid.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_type.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
 #include "commands/user.h"
@@ -108,8 +110,20 @@ static DdlHashTable RootTable;
 static DdlHashTable *CurrentDdlTable = &RootTable;
 static int SubtransLevel; /* current nesting level of subtransactions */
 
+/*
+ * PG 19 builds jsonb through a JsonbInState and pushJsonbValue() no longer
+ * returns the result; it is left in JsonbInState.result.
+ */
+#if PG_MAJORVERSION_NUM >= 19
+typedef JsonbInState NeonJsonbState;
+#define NEON_JSONB_STATE_INIT {0}
+#else
+typedef JsonbParseState *NeonJsonbState;
+#define NEON_JSONB_STATE_INIT NULL
+#endif
+
 static void
-PushKeyValue(JsonbParseState **state, char *key, char *value)
+PushKeyValue(NeonJsonbState *state, char *key, char *value)
 {
 	JsonbValue	k,
 				v;
@@ -125,9 +139,9 @@ PushKeyValue(JsonbParseState **state, char *key, char *value)
 }
 
 static char *
-ConstructDeltaMessage()
+ConstructDeltaMessage(void)
 {
-	JsonbParseState *state = NULL;
+	NeonJsonbState state = NEON_JSONB_STATE_INIT;
 
 	pushJsonbValue(&state, WJB_BEGIN_OBJECT, NULL);
 	if (RootTable.db_table)
@@ -208,8 +222,17 @@ ConstructDeltaMessage()
 		pushJsonbValue(&state, WJB_END_ARRAY, NULL);
 	}
 	{
+#if PG_MAJORVERSION_NUM >= 19
+		JsonbValue *result;
+		Jsonb	   *jsonb;
+
+		pushJsonbValue(&state, WJB_END_OBJECT, NULL);
+		result = state.result;
+		jsonb = JsonbValueToJsonb(result);
+#else
 		JsonbValue *result = pushJsonbValue(&state, WJB_END_OBJECT, NULL);
 		Jsonb	   *jsonb = JsonbValueToJsonb(result);
+#endif
 
 		return JsonbToCString(NULL, &jsonb->root, 0 /* estimated_len */ );
 	}
@@ -245,7 +268,7 @@ ErrorWriteCallback(char *ptr, size_t size, size_t nmemb, void *userdata)
 }
 
 static void
-SendDeltasToControlPlane()
+SendDeltasToControlPlane(void)
 {
 	static CURL		*handle = NULL;
 
@@ -336,7 +359,7 @@ SendDeltasToControlPlane()
 }
 
 static void
-InitCurrentDdlTableIfNeeded()
+InitCurrentDdlTableIfNeeded(void)
 {
 	/* Lazy construction of DllHashTable chain */
 	if (SubtransLevel > CurrentDdlTable->subtrans_level)
@@ -351,7 +374,7 @@ InitCurrentDdlTableIfNeeded()
 }
 
 static void
-InitDbTableIfNeeded()
+InitDbTableIfNeeded(void)
 {
 	InitCurrentDdlTableIfNeeded();
 	if (!CurrentDdlTable->db_table)
@@ -370,7 +393,7 @@ InitDbTableIfNeeded()
 }
 
 static void
-InitRoleTableIfNeeded()
+InitRoleTableIfNeeded(void)
 {
 	InitCurrentDdlTableIfNeeded();
 	if (!CurrentDdlTable->role_table)
@@ -389,13 +412,13 @@ InitRoleTableIfNeeded()
 }
 
 static void
-PushTable()
+PushTable(void)
 {
 	SubtransLevel += 1;
 }
 
 static void
-MergeTable()
+MergeTable(void)
 {
 	DdlHashTable *old_table;
 
@@ -496,7 +519,7 @@ MergeTable()
 }
 
 static void
-PopTable()
+PopTable(void)
 {
 	Assert(SubtransLevel >= CurrentDdlTable->subtrans_level);
 	if (--SubtransLevel < CurrentDdlTable->subtrans_level)
@@ -1371,7 +1394,7 @@ neon_event_triggers_assign_hook(bool newval, void *extra)
 
 
 void
-InitDDLHandler()
+InitDDLHandler(void)
 {
 	PreviousProcessUtilityHook = ProcessUtility_hook;
 	ProcessUtility_hook = NeonProcessUtility;

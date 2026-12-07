@@ -42,6 +42,7 @@
 #include "postgres.h"
 
 #include "access/parallel.h"
+#include "access/slru.h"
 #include "access/xact.h"
 #include "access/xlog.h"
 #include "access/xlogdefs.h"
@@ -56,6 +57,7 @@
 #include "replication/walsender.h"
 #include "storage/bufmgr.h"
 #include "storage/buf_internals.h"
+#include "storage/fd.h"
 #include "storage/fsm_internals.h"
 #include "storage/md.h"
 #include "storage/smgr.h"
@@ -1042,7 +1044,11 @@ neon_zeroextend(SMgrRelation reln, ForkNumber forkNum, BlockNumber blocknum,
 		ereport(ERROR,
 				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
 				 errmsg(NEON_TAG "cannot extend file \"%s\" beyond %u blocks",
+#if PG_MAJORVERSION_NUM >= 19
+						relpath(reln->smgr_rlocator, forkNum).str,
+#else
 						relpath(reln->smgr_rlocator, forkNum),
+#endif
 						InvalidBlockNumber)));
 
 	if (debug_compare_local)
@@ -2217,9 +2223,147 @@ AtEOXact_neon(XactEvent event, void *arg)
 	communicator_reconfigure_timeout_if_needed();
 }
 
+#if PG_MAJORVERSION_NUM >= 19
+/*
+ * PG 19 smgr interface (Neon's PG 18 fork API): the core calls these
+ * callbacks unconditionally.
+ */
+
+/* Does md.c hold this relation's data, as neon_readv() decides? */
+static bool
+neon_rel_uses_md(SMgrRelation reln)
+{
+	switch (reln->smgr_relpersistence)
+	{
+		case RELPERSISTENCE_TEMP:
+		case RELPERSISTENCE_UNLOGGED:
+			return true;
+		case RELPERSISTENCE_PERMANENT:
+			return RelFileInfoEquals(unlogged_build_rel_info, InfoFromSMgrRel(reln));
+		default:
+			return false;
+	}
+}
+
+static uint32
+neon_maxcombine(SMgrRelation reln, ForkNumber forknum, BlockNumber blocknum)
+{
+	if (neon_rel_uses_md(reln))
+		return mdmaxcombine(reln, forknum, blocknum);
+	/* neon_readv() accepts up to PG_IOV_MAX blocks and has no segments */
+	return PG_IOV_MAX;
+}
+
+/*
+ * Asynchronous read start. Relations stored by md.c use md's AIO path.
+ *
+ * TODO(pg19-dev-plan N6): pageserver reads through the PG 18+ AIO
+ * interface. Until then the compute cannot read permanent relations on v19.
+ */
+static void
+neon_startreadv(PgAioHandle *ioh, SMgrRelation reln, ForkNumber forknum,
+				BlockNumber blocknum, void **buffers, BlockNumber nblocks)
+{
+	if (neon_rel_uses_md(reln))
+	{
+		mdstartreadv(ioh, reln, forknum, blocknum, buffers, nblocks);
+		return;
+	}
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 errmsg(NEON_TAG "asynchronous reads from the pageserver are not implemented yet")));
+}
+
+static int
+neon_fd(SMgrRelation reln, ForkNumber forknum, BlockNumber blocknum, uint32 *off)
+{
+	if (neon_rel_uses_md(reln))
+		return mdfd(reln, forknum, blocknum, off);
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 errmsg(NEON_TAG "relations stored in the pageserver have no file descriptor")));
+	return -1;					/* keep compiler quiet */
+}
+
+/* Neon stores every relation except temporary ones, as smgr_neon() did */
+static bool
+neon_owns(RelFileLocator rlocator, ProcNumber backend, char relpersistence)
+{
+	return backend == INVALID_PROC_NUMBER;
+}
+
+static void
+neon_smgr_init(void)
+{
+	/* md.c is registered separately; smgrinit() initializes it */
+	RegisterXactCallback(AtEOXact_neon, NULL);
+	neon_init();
+	communicator_init();
+}
+
+/*
+ * PG 19 read_slru_segment_hook: download the segment and write it to 'path'.
+ * Returns false if the pageserver does not have it.
+ */
+static bool
+neon_download_slru_segment(const char *path, int64 segno)
+{
+	char	   *buffer;
+	int			n_blocks;
+	int			fd;
+
+	if (segno > INT_MAX)
+		ereport(ERROR,
+				(errcode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
+				 errmsg(NEON_TAG "SLRU segment number " INT64_FORMAT " is out of range", segno)));
+
+	buffer = palloc(BLCKSZ * SLRU_PAGES_PER_SEGMENT);
+	n_blocks = neon_read_slru_segment(NULL, path, (int) segno, buffer);
+	if (n_blocks <= 0)
+	{
+		pfree(buffer);
+		return false;
+	}
+
+	fd = OpenTransientFile(path, O_RDWR | O_CREAT | PG_BINARY);
+	if (fd < 0)
+		ereport(ERROR,
+				(errcode_for_file_access(),
+				 errmsg(NEON_TAG "could not create SLRU segment file \"%s\": %m", path)));
+
+	errno = 0;
+	pgstat_report_wait_start(WAIT_EVENT_SLRU_WRITE);
+	if (pg_pwrite(fd, buffer, (size_t) n_blocks * BLCKSZ, 0) != (ssize_t) n_blocks * BLCKSZ)
+	{
+		int			save_errno = errno;
+
+		pgstat_report_wait_end();
+		CloseTransientFile(fd);
+		/* if write didn't set errno, assume problem is no disk space */
+		errno = save_errno ? save_errno : ENOSPC;
+		ereport(ERROR,
+				(errcode_for_file_access(),
+				 errmsg(NEON_TAG "could not write SLRU segment file \"%s\": %m", path)));
+	}
+	pgstat_report_wait_end();
+
+	if (CloseTransientFile(fd) != 0)
+		ereport(ERROR,
+				(errcode_for_file_access(),
+				 errmsg(NEON_TAG "could not close SLRU segment file \"%s\": %m", path)));
+	pfree(buffer);
+	return true;
+}
+#endif							/* PG_MAJORVERSION_NUM >= 19 */
+
 static const struct f_smgr neon_smgr =
 {
+#if PG_MAJORVERSION_NUM >= 19
+	.smgr_name = "neon",
+	.smgr_init = neon_smgr_init,
+#else
 	.smgr_init = neon_init,
+#endif
 	.smgr_shutdown = NULL,
 	.smgr_open = neon_open,
 	.smgr_close = neon_close,
@@ -2247,13 +2391,41 @@ static const struct f_smgr neon_smgr =
 #if PG_MAJORVERSION_NUM >= 17
 	.smgr_registersync = neon_registersync,
 #endif
+#if PG_MAJORVERSION_NUM >= 19
+	.smgr_maxcombine = neon_maxcombine,
+	.smgr_startreadv = neon_startreadv,
+	.smgr_fd = neon_fd,
+	.smgr_owns = neon_owns,
+#else
 	.smgr_start_unlogged_build = neon_start_unlogged_build,
 	.smgr_finish_unlogged_build_phase_1 = neon_finish_unlogged_build_phase_1,
 	.smgr_end_unlogged_build = neon_end_unlogged_build,
 
 	.smgr_read_slru_segment = neon_read_slru_segment,
+#endif
 };
 
+/*
+ * Install the neon smgr. Called from _PG_init() when a pageserver is
+ * configured.
+ */
+void
+neon_install_smgr(void)
+{
+#if PG_MAJORVERSION_NUM >= 19
+	(void) smgrregister(&neon_smgr);
+	start_unlogged_build_hook = neon_start_unlogged_build;
+	finish_unlogged_build_phase_1_hook = neon_finish_unlogged_build_phase_1;
+	end_unlogged_build_hook = neon_end_unlogged_build;
+	read_slru_segment_hook = neon_download_slru_segment;
+#else
+	smgr_hook = smgr_neon;
+	smgr_init_hook = smgr_init_neon;
+#endif
+	dbsize_hook = neon_dbsize;
+}
+
+#if PG_MAJORVERSION_NUM < 19
 const f_smgr *
 smgr_neon(ProcNumber backend, NRelFileInfo rinfo)
 {
@@ -2274,6 +2446,7 @@ smgr_init_neon(void)
 	neon_init();
 	communicator_init();
 }
+#endif							/* PG_MAJORVERSION_NUM < 19 */
 
 
 static void

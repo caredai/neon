@@ -246,8 +246,11 @@ extern int  neon_protocol_version;
 
 extern shardno_t get_shard_number(BufferTag* tag);
 
+#if PG_MAJORVERSION_NUM < 19
 extern const f_smgr *smgr_neon(ProcNumber backend, NRelFileInfo rinfo);
 extern void smgr_init_neon(void);
+#endif
+extern void neon_install_smgr(void);
 extern void readahead_buffer_resize(int newsize, void *extra);
 
 

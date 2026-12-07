@@ -818,7 +818,11 @@ walprop_pg_init_walsender(void)
 	/* Create replication slot for WAL proposer if not exists */
 	if (SearchNamedReplicationSlot(WAL_PROPOSER_SLOT_NAME, false) == NULL)
 	{
-#if PG_MAJORVERSION_NUM >= 17
+#if PG_MAJORVERSION_NUM >= 19
+		/* PG 19 adds the "repack" argument */
+		ReplicationSlotCreate(WAL_PROPOSER_SLOT_NAME, false, RS_PERSISTENT,
+							  false, false, false, false);
+#elif PG_MAJORVERSION_NUM >= 17
 		ReplicationSlotCreate(WAL_PROPOSER_SLOT_NAME, false, RS_PERSISTENT,
 							  false, false, false);
 #else
@@ -1459,7 +1463,12 @@ StartProposerReplication(WalProposer *wp, StartReplicationCmd *cmd)
 
 	if (cmd->slotname)
 	{
+#if PG_MAJORVERSION_NUM >= 19
+		/* as in PG 19 walsender.c StartReplication() */
+		ReplicationSlotAcquire(cmd->slotname, true, true);
+#else
 		ReplicationSlotAcquire(cmd->slotname, true);
+#endif
 		if (SlotIsLogical(MyReplicationSlot))
 			ereport(ERROR,
 					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),

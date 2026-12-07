@@ -105,6 +105,9 @@
 #include "storage/dsm_registry.h"
 #endif
 #include "storage/ipc.h"
+#if PG_MAJORVERSION_NUM >= 19
+#include "storage/shmem_internal.h"
+#endif
 #include "storage/pg_shmem.h"
 #include "storage/pmsignal.h"
 #include "storage/predicate.h"
@@ -266,11 +269,15 @@ WalRedoMain(int argc, char *argv[])
 	num_temp_buffers = 4;
 	NBuffers = 4;
 
+#if PG_MAJORVERSION_NUM >= 19
+	/* Register the shared memory needs of all core subsystems. */
+	RegisterBuiltinShmemCallbacks();
+#endif
+
 	/*
 	 * install the simple in-memory smgr
 	 */
-	smgr_hook = smgr_inmem;
-	smgr_init_hook = smgr_init_inmem;
+	install_inmem_smgr();
 
 #if PG_VERSION_NUM >= 160000
 	/* make rmgr registry believe we can register the resource manager */
@@ -286,7 +293,14 @@ WalRedoMain(int argc, char *argv[])
 	max_wal_senders = 0;
 	InitializeMaxBackends();
 
-#if PG_VERSION_NUM >= 150000
+#if PG_MAJORVERSION_NUM >= 19
+	/* as in PostgresSingleUserMain() */
+	InitPostmasterChildSlots();
+	InitializeFastPathLocks();
+	process_shmem_requests();
+	ShmemCallRequestCallbacks();
+	InitializeShmemGUCs();
+#elif PG_VERSION_NUM >= 150000
 	process_shmem_requests();
 	InitializeShmemGUCs();
 
@@ -448,6 +462,66 @@ WalRedoMain(int argc, char *argv[])
  * any sizeable effect on RSS, so probably such clean up not worth the risk of having
  * half-initialized postgres.
  */
+#if PG_MAJORVERSION_NUM >= 19
+/*
+ * PG 19 version. Core subsystems register their shared memory through
+ * callbacks (RegisterBuiltinShmemCallbacks()), so after the allocator is set
+ * up, ShmemInitRequested() initializes all of them, as
+ * CreateSharedMemoryAndSemaphores() does. The core skips the pg_notify
+ * directory scan in AsyncShmemInit() when am_wal_redo_postgres is set.
+ * Dynamic shared memory is not set up (dsm_control = 0), as before.
+ */
+static void
+CreateFakeSharedMemoryAndSemaphores(void)
+{
+	PGShmemHeader *hdr;
+	Size		size;
+	char		cwd[MAXPGPATH];
+
+	size = CalculateShmemSize();
+
+	/* Dummy implementation of PGSharedMemoryCreate() */
+	hdr = (PGShmemHeader *) malloc(size);
+	if (!hdr)
+		ereport(FATAL,
+				(errcode(ERRCODE_OUT_OF_MEMORY),
+				 errmsg("[neon-wal-redo] can not allocate (pseudo-) shared memory")));
+	Assert(hdr == (void *) MAXALIGN(hdr));
+
+	hdr->creatorPID = getpid();
+	hdr->magic = PGShmemMagic;
+	hdr->dsm_control = 0;
+	hdr->device = 42;			/* not relevant for non-shared memory */
+	hdr->inode = 43;			/* not relevant for non-shared memory */
+	hdr->totalsize = size;
+	hdr->content_offset = MAXALIGN(sizeof(PGShmemHeader));
+
+	UsedShmemSegAddr = hdr;
+	UsedShmemSegID = (unsigned long) 42;	/* not relevant for non-shared memory */
+
+	InitShmemAllocator(hdr);
+
+	/*
+	 * Semaphore setup (PGSemaphoreInit(), called from the ProcGlobal init
+	 * callback) may use the directory name as a source of entropy. Set it to
+	 * cwd() while the callbacks run, then nullify DataDir to error out if
+	 * something later tries to access it.
+	 */
+	if (!getcwd(cwd, MAXPGPATH))
+		ereport(FATAL,
+				(errcode(ERRCODE_INTERNAL_ERROR),
+				 errmsg("[neon-wal-redo] can not read current directory name")));
+	DataDir = cwd;
+	ShmemInitRequested();
+	DataDir = NULL;
+
+	/*
+	 * Now give loadable modules a chance to set up their shmem allocations
+	 */
+	if (shmem_startup_hook)
+		shmem_startup_hook();
+}
+#else
 static void
 CreateFakeSharedMemoryAndSemaphores(void)
 {
@@ -599,6 +673,7 @@ CreateFakeSharedMemoryAndSemaphores(void)
 	if (shmem_startup_hook)
 		shmem_startup_hook();
 }
+#endif							/* PG_MAJORVERSION_NUM >= 19 */
 
 
 /* Version compatility wrapper for ReadBufferWithoutRelcache */

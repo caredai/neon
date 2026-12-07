@@ -11,6 +11,8 @@
 #include "postmaster/interrupt.h"
 #include "replication/slot.h"
 #include "storage/fd.h"
+#include "storage/latch.h"
+#include "storage/proc.h"
 #include "storage/procsignal.h"
 #include "tcop/tcopprot.h"
 #include "utils/guc.h"
@@ -289,7 +291,13 @@ LogicalSlotsMonitorMain(Datum main_arg)
 					pid_t		active_pid;
 
 					SpinLockAcquire(&s->mutex);
+#if PG_MAJORVERSION_NUM >= 19
+					/* PG 19 tracks the owner as a ProcNumber (active_proc) */
+					active_pid = (s->active_proc != INVALID_PROC_NUMBER) ?
+						GetPGProcByNumber(s->active_proc)->pid : 0;
+#else
 					active_pid = s->active_pid;
+#endif
 					SpinLockRelease(&s->mutex);
 
 					if (active_pid == 0)

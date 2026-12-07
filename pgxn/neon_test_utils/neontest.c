@@ -24,9 +24,11 @@
 #include "storage/bufmgr.h"
 #include "storage/fd.h"
 #include "utils/builtins.h"
+#include "utils/timestamp.h"
 #include "utils/pg_lsn.h"
 #include "utils/rel.h"
 #include "utils/varlena.h"
+#include "varatt.h"
 #include "utils/wait_event.h"
 #include "../neon/pagestore_client.h"
 
@@ -249,7 +251,11 @@ clear_buffer_cache(PG_FUNCTION_ARGS)
 		for (int i = 0; i < NBuffers; i++)
 		{
 			BufferDesc *bufHdr;
+#if PG_MAJORVERSION_NUM >= 19
+			uint64		buf_state;
+#else
 			uint32		buf_state;
+#endif
 			Buffer		bufferid;
 			bool		isvalid;
 			NRelFileInfo rinfo;
@@ -269,7 +275,11 @@ clear_buffer_cache(PG_FUNCTION_ARGS)
 			forknum = bufHdr->tag.forkNum;
 			blocknum = bufHdr->tag.blockNum;
 
+#if PG_MAJORVERSION_NUM >= 19
+			UnlockBufHdr(bufHdr);
+#else
 			UnlockBufHdr(bufHdr, buf_state);
+#endif
 
 			/*
 			 * Pin the buffer, and release it again. Because we have
