@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 from fixtures.log_helper import log
 from fixtures.neon_fixtures import wait_replica_caughtup
+from fixtures.pg_version import PgVersion
 from fixtures.utils import shared_buffers_for_max_cu
 
 if TYPE_CHECKING:
@@ -185,16 +186,22 @@ def test_physical_replication_config_mismatch_too_many_known_xids(neon_simple_en
             f"shared_buffers={shared_buffers_for_max_cu(2.0)}",  # prevent "no unpinned buffers available" error
         ],
     )
+    secondary_config = [
+        "max_connections=5",
+        "autovacuum_max_workers=1",
+        "max_worker_processes=5",
+        "max_wal_senders=1",
+        "superuser_reserved_connections=0",
+    ]
+    if env.pg_version != PgVersion.V17:
+        # Since PG 18, MaxBackends counts autovacuum_worker_slots (default 16)
+        # instead of autovacuum_max_workers, which would make KnownAssignedXids
+        # large enough for all 990 transactions.
+        secondary_config.append("autovacuum_worker_slots=1")
     secondary = env.endpoints.new_replica_start(
         origin=primary,
         endpoint_id="secondary",
-        config_lines=[
-            "max_connections=5",
-            "autovacuum_max_workers=1",
-            "max_worker_processes=5",
-            "max_wal_senders=1",
-            "superuser_reserved_connections=0",
-        ],
+        config_lines=secondary_config,
     )
 
     p_con = primary.connect()
