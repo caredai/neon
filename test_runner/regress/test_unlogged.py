@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from fixtures.neon_fixtures import NeonEnv, fork_at_current_lsn
-from fixtures.pg_version import PgVersion
 
 
 #
@@ -42,10 +41,7 @@ def test_unlogged(neon_simple_env: NeonEnv):
     # for the GENERATED ALWAYS AS IDENTITY column is logged, and hence it keeps
     # the old value (2) on restart. While on v15 and above, it's unlogged, so it
     # gets reset to 1.
-    if env.pg_version <= PgVersion.V14:
-        assert results == [(43, 2)]
-    else:
-        assert results == [(43, 1)]
+    assert results == [(43, 1)]
 
     # Flush all data and compact it, so we detect any errors related to
     # unlogged indexes materialization.

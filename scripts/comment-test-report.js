@@ -65,10 +65,10 @@ const parseReportJson = async ({ reportJsonUrl, fetch }) => {
                     ({ buildType, pgVersion } = match)
                 } else {
                     // It's ok, we embed BUILD_TYPE and Postgres Version into the test name only for regress suite and do not for other suites (like performance).
-                    console.info(`Cannot get BUILD_TYPE and Postgres Version from test name: "${test.name}", defaulting to "release" and "14"`)
+                    console.info(`Cannot get BUILD_TYPE and Postgres Version from test name: "${test.name}", defaulting to "release" and "17"`)
 
                     buildType = "release"
-                    pgVersion = "16"
+                    pgVersion = "17"
                 }
 
                 pgVersions.add(pgVersion)

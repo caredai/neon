@@ -130,12 +130,6 @@ check_ondisk_data_compatibility_if_enabled = pytest.mark.skipif(
     reason="CHECK_ONDISK_DATA_COMPATIBILITY env is not set",
 )
 
-skip_old_debug_versions = pytest.mark.skipif(
-    os.getenv("BUILD_TYPE", "debug") == "debug"
-    and os.getenv("DEFAULT_PG_VERSION") in [PgVersion.V14, PgVersion.V15, PgVersion.V16],
-    reason="compatibility snaphots not available for old versions of debug builds",
-)
-
 
 @pytest.mark.xdist_group("compatibility")
 @pytest.mark.order(before="test_forward_compatibility")
@@ -208,7 +202,6 @@ ingest_lag_log_line = ".*ingesting record with timestamp lagging more than wait_
 
 
 @check_ondisk_data_compatibility_if_enabled
-@skip_old_debug_versions
 @pytest.mark.xdist_group("compatibility")
 @pytest.mark.order(after="test_create_snapshot")
 def test_backward_compatibility(
@@ -237,7 +230,6 @@ def test_backward_compatibility(
 
 
 @check_ondisk_data_compatibility_if_enabled
-@skip_old_debug_versions
 @pytest.mark.xdist_group("compatibility")
 @pytest.mark.order(after="test_create_snapshot")
 def test_forward_compatibility(
@@ -474,15 +466,6 @@ class HistoricDataSet:
 
 
 HISTORIC_DATA_SETS = [
-    # From before we enabled image layer compression.
-    # - IndexPart::LATEST_VERSION 7
-    # - STORAGE_FORMAT_VERSION 3
-    HistoricDataSet(
-        "2024-07-18",
-        TenantId("17bf64a53509714687664b3a84e9b3ba"),
-        PgVersion.V16,
-        "https://neon-github-public-dev.s3.eu-central-1.amazonaws.com/compatibility-data-snapshots/2024-07-18-pgv16.tar.zst",
-    ),
     # This dataset created on a pageserver running modern code at time of capture, but configured with no generation.  This
     # is our regression test that we can load data written without generations in layer file names & indices
     HistoricDataSet(
@@ -637,7 +620,6 @@ def test_historic_storage_formats(
 
 
 @check_ondisk_data_compatibility_if_enabled
-@skip_old_debug_versions
 @pytest.mark.xdist_group("compatibility")
 @pytest.mark.parametrize(
     **fixtures.utils.allpairs_versions(),

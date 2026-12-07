@@ -16,7 +16,6 @@ from fixtures.neon_fixtures import (
     check_restored_datadir_content,
     tenant_get_shards,
 )
-from fixtures.pg_version import PgVersion
 from fixtures.remote_storage import s3_storage
 from fixtures.utils import skip_in_debug_build
 
@@ -91,20 +90,6 @@ def post_checks(env: NeonEnv, test_output_dir: Path, db_name: str, endpoint: End
     unlogged_relation_files: list[str] = []
     for r in results:
         unlogged_relation_files.append(r[1])
-        # This is related to the following Postgres commit:
-        #
-        # commit ccadf73163ca88bdaa74b8223d4dde05d17f550b
-        # Author: Heikki Linnakangas <heikki.linnakangas@iki.fi>
-        # Date:   2023-08-23 09:21:31 -0500
-        #
-        # Use the buffer cache when initializing an unlogged index.
-        #
-        # This patch was backpatched to 16. Without it, the LSN in the
-        # page header would be 0/0 in the data directory, which wouldn't
-        # match the LSN generated during the basebackup, thus creating
-        # a difference.
-        if env.pg_version <= PgVersion.V15 and r[0] == "i":
-            unlogged_relation_files.append(f"{r[1]}_init")
 
     ignored_files = unlogged_relation_files
 

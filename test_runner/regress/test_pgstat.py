@@ -1,6 +1,4 @@
-import pytest
 from fixtures.neon_fixtures import NeonEnv
-from fixtures.pg_version import PgVersion
 
 
 #
@@ -8,8 +6,6 @@ from fixtures.pg_version import PgVersion
 #
 def test_pgstat(neon_simple_env: NeonEnv):
     env = neon_simple_env
-    if env.pg_version == PgVersion.V14:
-        pytest.skip("PG14 doesn't support pgstat statistic persistence")
 
     n = 10000
     endpoint = env.endpoints.create_start(

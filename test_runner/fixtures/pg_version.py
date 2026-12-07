@@ -11,9 +11,6 @@ This fixture is used to determine which version of Postgres to use for tests.
 
 # Inherit PgVersion from str rather than int to make it easier to pass as a command-line argument
 class PgVersion(StrEnum):
-    V14 = "14"
-    V15 = "15"
-    V16 = "16"
     V17 = "17"
 
     # Postgres Version for tests that uses `fixtures.utils.run_only_on_default_postgres`
@@ -32,7 +29,7 @@ class PgVersion(StrEnum):
     def __str__(self) -> str:
         return self.value
 
-    # In GitHub workflows we use Postgres version with v-prefix (e.g. v14 instead of just 14),
+    # In GitHub workflows we use Postgres version with v-prefix (e.g. v17 instead of just 17),
     # sometime we need to do so in tests.
     @property
     def v_prefixed(self) -> str:
@@ -50,7 +47,7 @@ class PgVersion(StrEnum):
         if value.lower().startswith("v") and (v := value[1:]) in known_values:
             return cls(v)
 
-        # Allow passing version as an int (i.e. both "15" and "150002" matches PgVersion.V15)
+        # Allow passing version as an int (i.e. both "17" and "170002" matches PgVersion.V17)
         if value.isdigit() and (v := value[:2]) in known_values:
             return cls(v)
 

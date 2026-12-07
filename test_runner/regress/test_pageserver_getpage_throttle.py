@@ -48,7 +48,7 @@ def test_pageserver_getpage_throttle(neon_env_builder: NeonEnvBuilder, pg_bin: P
 
     ps_http = env.pageserver.http_client()
 
-    ps_http.timeline_create(PgVersion.V16, tenant_id, timeline_id)
+    ps_http.timeline_create(PgVersion.V17, tenant_id, timeline_id)
 
     def run_pagebench_at_max_speed_and_get_total_requests_completed(duration_secs: int):
         cmd = [

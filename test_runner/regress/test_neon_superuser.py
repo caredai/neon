@@ -3,11 +3,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from fixtures.log_helper import log
-from fixtures.pg_version import PgVersion
 from fixtures.utils import wait_until
 
 if TYPE_CHECKING:
     from fixtures.neon_fixtures import NeonEnv
+    from fixtures.pg_version import PgVersion
 
 
 def test_neon_superuser(neon_simple_env: NeonEnv, pg_version: PgVersion):
@@ -49,10 +49,6 @@ def test_neon_superuser(neon_simple_env: NeonEnv, pg_version: PgVersion):
         assert cur.fetchall()[0][0]
         cur.execute("SELECT pg_has_role('mr_whiskers', 'neon_superuser', 'usage')")
         assert cur.fetchall()[0][0]
-
-        if pg_version == PgVersion.V16:
-            cur.execute("SELECT pg_has_role('mr_whiskers', 'neon_superuser', 'set')")
-            assert cur.fetchall()[0][0]
 
         cur.execute("CREATE PUBLICATION pub FOR ALL TABLES")
         cur.execute("CREATE ROLE definitely_not_a_superuser WITH PASSWORD 'nope'")
@@ -149,12 +145,10 @@ def test_privileged_role_override(neon_simple_env: NeonEnv, pg_version: PgVersio
         "rolbypassrls": True,
     }
 
-    if pg_version >= PgVersion.V15:
-        non_member_roles.append("pg_checkpoint")
+    non_member_roles.append("pg_checkpoint")
 
-    if pg_version >= PgVersion.V16:
-        member_roles.append("pg_create_subscription")
-        non_member_roles.append("pg_use_reserved_connections")
+    member_roles.append("pg_create_subscription")
+    non_member_roles.append("pg_use_reserved_connections")
 
     with ep.cursor() as cur:
         cur.execute(f"SELECT rolname FROM pg_roles WHERE rolname = '{PRIVILEGED_ROLE_NAME}'")

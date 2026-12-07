@@ -8,18 +8,8 @@ from fixtures.neon_fixtures import (
     logical_replication_sync,
     wait_for_last_flush_lsn,
 )
-from fixtures.pg_version import PgVersion
-from fixtures.utils import skip_on_postgres
 
 
-@skip_on_postgres(
-    PgVersion.V14,
-    reason="pg_log_standby_snapshot() function is available since Postgres 16",
-)
-@skip_on_postgres(
-    PgVersion.V15,
-    reason="pg_log_standby_snapshot() function is available since Postgres 16",
-)
 def test_layer_bloating(neon_env_builder: NeonEnvBuilder, vanilla_pg):
     env = neon_env_builder.init_start(
         initial_tenant_conf={
