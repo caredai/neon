@@ -129,7 +129,7 @@ pub enum WalIngestErrorKind {
     FileAlreadyExists(u64),
     #[error("slru segment {0:?}/{1} already exists")]
     SlruAlreadyExists(SlruKind, u32),
-    #[error("relation already exists")]
+    #[error("relation {0} already exists")]
     RelationAlreadyExists(RelTag),
     #[error("invalid reldir key {0}")]
     InvalidRelDirKey(Key),

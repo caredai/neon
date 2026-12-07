@@ -2267,6 +2267,27 @@ impl DatadirModification<'_> {
         // Update logical database size.
         self.pending_nblocks -= total_blocks as i64;
 
+        // [pigeon] The v2 relation directory lives outside dbdir_key_range, so
+        // the delete below does not reach it. Without tombstones, the
+        // relations of a database that is dropped and created again under the
+        // same OIDs (ALTER DATABASE SET TABLESPACE there and back) still
+        // exist in v2, and creating them fails.
+        let v2_mode = self
+            .maybe_enable_rel_size_v2(false)
+            .map_err(WalIngestErrorKind::MaybeRelSizeV2Error)?;
+        if v2_mode.current_status != RelSizeMigration::Legacy {
+            let rels_v2 = self
+                .tline
+                .list_rels_v2(spcnode, dbnode, Version::Modified(self), ctx)
+                .await?;
+            for rel in rels_v2 {
+                let key = rel_tag_sparse_key(spcnode, dbnode, rel.relnode, rel.forknum);
+                self.pending_directory_entries
+                    .push((DirectoryKind::RelV2, MetricsUpdate::Sub(1)));
+                self.put(key, Value::Image(RelDirExists::Removed.encode()));
+            }
+        }
+
         // Delete all relations and metadata files for the spcnode/dnode
         self.delete(dbdir_key_range(spcnode, dbnode));
         Ok(())
