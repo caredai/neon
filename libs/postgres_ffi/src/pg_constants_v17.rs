@@ -2,6 +2,11 @@ use crate::PgMajorVersion;
 
 pub const MY_PGVERSION: PgMajorVersion = PgMajorVersion::PG17;
 
+/// `PG_CONTROL_VERSION` from `catalog/pg_control.h`.
+pub const PG_CONTROL_VERSION: u32 = 1700;
+/// `CATALOG_VERSION_NO` from `catalog/catversion.h`.
+pub const CATALOG_VERSION_NO: u32 = 202406281;
+
 pub const XACT_XINFO_HAS_DROPPED_STATS: u32 = 1u32 << 8;
 
 pub const XLOG_DBASE_CREATE_FILE_COPY: u8 = 0x00;

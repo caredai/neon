@@ -134,6 +134,7 @@ macro_rules! enum_pgversion_dispatch {
         match $name {
             $(
             self::$typ::$variant($bind) => {
+                #[allow(unused_imports)]
                 use $crate::$md as pgv;
                 $code
             }
@@ -214,10 +215,12 @@ pub mod pg_constants;
 pub mod relfile_utils;
 pub mod walrecord;
 
-// Export some widely used datatypes that are unlikely to change across Postgres versions
+// Export some widely used datatypes that are unlikely to change across Postgres versions.
+// `CheckPoint` and `ControlFileData` are not among them: their layout differs between
+// v17 and v19, so use the per-version types (or `PgControl` for pg_control).
 pub use v17::bindings::{
-    BlockNumber, CheckPoint, ControlFileData, MultiXactId, OffsetNumber, Oid, PageHeaderData,
-    RepOriginId, TimeLineID, TransactionId, XLogRecPtr, XLogRecord, XLogSegNo, uint32, uint64,
+    BlockNumber, MultiXactId, OffsetNumber, Oid, PageHeaderData, RepOriginId, TimeLineID,
+    TransactionId, XLogRecPtr, XLogRecord, XLogSegNo, uint32, uint64,
 };
 // Likewise for these, although the assumption that these don't change is a little more iffy.
 pub use v17::bindings::{MultiXactOffset, MultiXactStatus};
@@ -240,6 +243,69 @@ pub use v17::xlog_utils::{
     XLogFileName, encode_logical_message, get_current_timestamp, to_pg_timestamp,
     try_from_pg_timestamp,
 };
+
+enum_pgversion! {PgControl, pgv::ControlFileData}
+
+/// A pg_control file of any supported PostgreSQL version.
+impl PgControl {
+    /// Decode a pg_control file. The version is taken from `pg_control_version`, which
+    /// follows the 64-bit system identifier in every version.
+    pub fn decode(buf: &[u8]) -> anyhow::Result<PgControl> {
+        let Some(version) = buf.get(8..12) else {
+            anyhow::bail!("control file is too short");
+        };
+        let version = u32::from_le_bytes(version.try_into().unwrap());
+        Ok(match version {
+            v17::bindings::PG_CONTROL_VERSION => {
+                PgControl::V17(v17::ControlFileData::decode(buf)?)
+            }
+            v19::bindings::PG_CONTROL_VERSION => {
+                PgControl::V19(v19::ControlFileData::decode(buf)?)
+            }
+            other => anyhow::bail!("unsupported pg_control version {other}"),
+        })
+    }
+
+    /// `checkPoint`: the LSN of the latest checkpoint record.
+    pub fn checkpoint_lsn(&self) -> XLogRecPtr {
+        enum_pgversion_dispatch!(self, PgControl, c, { c.checkPoint })
+    }
+
+    /// `checkPointCopy.redo`: the REDO pointer of the latest checkpoint.
+    pub fn redo_lsn(&self) -> XLogRecPtr {
+        enum_pgversion_dispatch!(self, PgControl, c, { c.checkPointCopy.redo })
+    }
+
+    pub fn is_shut_down(&self) -> bool {
+        enum_pgversion_dispatch!(self, PgControl, c, {
+            c.state == pgv::bindings::DBState_DB_SHUTDOWNED
+        })
+    }
+
+    pub fn catalog_version_no(&self) -> u32 {
+        enum_pgversion_dispatch!(self, PgControl, c, { c.catalog_version_no })
+    }
+
+    /// The `checkPointCopy` field, encoded as the version's `CheckPoint` struct.
+    pub fn encode_checkpoint_copy(&self) -> Result<Bytes, SerializeError> {
+        enum_pgversion_dispatch!(self, PgControl, c, { c.checkPointCopy.encode() })
+    }
+}
+
+impl std::fmt::Debug for PgControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        enum_pgversion_dispatch!(self, PgControl, c, { c.fmt(f) })
+    }
+}
+
+/// Decode a `CheckPoint` image of the given version, for display.
+pub fn checkpoint_debug_string(buf: &[u8], pg_version: PgMajorVersion) -> anyhow::Result<String> {
+    dispatch_pgversion!(
+        pg_version,
+        Ok(format!("{:?}", pgv::CheckPoint::decode(buf)?)),
+        anyhow::bail!("Unknown version {}", pg_version)
+    )
+}
 
 pub fn bkpimage_is_compressed(bimg_info: u8, version: PgMajorVersion) -> bool {
     dispatch_pgversion!(version, pgv::bindings::bkpimg_is_compressed(bimg_info))

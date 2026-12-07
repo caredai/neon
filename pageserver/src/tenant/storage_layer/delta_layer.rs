@@ -1395,13 +1395,19 @@ impl DeltaLayerInner {
             // of many other record types too, but these are particularly interesting, as
             // have a lot of special processing for them in walingest.rs.
             use pageserver_api::key::CHECKPOINT_KEY;
-            use postgres_ffi::CheckPoint;
+            use postgres_ffi::{PgMajorVersion, checkpoint_debug_string};
             if key == CHECKPOINT_KEY {
                 let val = val.load(ctx).await?;
                 match val {
                     Value::Image(img) => {
-                        let checkpoint = CheckPoint::decode(&img)?;
-                        println!("   CHECKPOINT: {checkpoint:?}");
+                        // The layer does not record the PostgreSQL version, and the
+                        // CheckPoint layout differs between versions: show every
+                        // version that decodes.
+                        for v in [PgMajorVersion::PG17, PgMajorVersion::PG19] {
+                            if let Ok(cp) = checkpoint_debug_string(&img, v) {
+                                println!("   CHECKPOINT (as {v}): {cp}");
+                            }
+                        }
                     }
                     Value::WalRecord(_rec) => {
                         println!("   unexpected walrecord value for checkpoint key");
