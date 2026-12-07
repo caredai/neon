@@ -58,6 +58,9 @@
 #include "storage/bufmgr.h"
 #include "storage/buf_internals.h"
 #include "storage/fd.h"
+#if PG_MAJORVERSION_NUM >= 19
+#include "storage/aio.h"
+#endif
 #include "storage/fsm_internals.h"
 #include "storage/md.h"
 #include "storage/smgr.h"
@@ -2255,23 +2258,45 @@ neon_maxcombine(SMgrRelation reln, ForkNumber forknum, BlockNumber blocknum)
 }
 
 /*
- * Asynchronous read start. Relations stored by md.c use md's AIO path.
+ * Read start, called by the PG 18+ buffer manager for every read.
  *
- * TODO(pg19-dev-plan N6): pageserver reads through the PG 18+ AIO
- * interface. Until then the compute cannot read permanent relations on v19.
+ * Relations stored by md.c use md's AIO path. Pageserver-backed reads are
+ * performed synchronously by neon_readv() (LFC, prefetch ring, pageserver),
+ * and the AIO handle is then completed with pgaio_io_complete_readv(), a
+ * Pigeon core API for an smgr without a file descriptor. The completion
+ * callbacks (buffer validation) run before this function returns.
+ *
+ * The core holds interrupts while this runs, so a query cancel is not
+ * processed while waiting for the pageserver.
  */
 static void
 neon_startreadv(PgAioHandle *ioh, SMgrRelation reln, ForkNumber forknum,
 				BlockNumber blocknum, void **buffers, BlockNumber nblocks)
 {
+	struct iovec *iov;
+	int			iovcnt;
+
 	if (neon_rel_uses_md(reln))
 	{
 		mdstartreadv(ioh, reln, forknum, blocknum, buffers, nblocks);
 		return;
 	}
-	ereport(ERROR,
-			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-			 errmsg(NEON_TAG "asynchronous reads from the pageserver are not implemented yet")));
+
+	iovcnt = pgaio_io_get_iovec(ioh, &iov);
+	if (nblocks > iovcnt)
+		neon_log(ERROR, "read request too large: %u blocks, at most %d",
+				 nblocks, iovcnt);
+
+	neon_readv(reln, forknum, blocknum, buffers, nblocks);
+
+	for (BlockNumber i = 0; i < nblocks; i++)
+	{
+		iov[i].iov_base = buffers[i];
+		iov[i].iov_len = BLCKSZ;
+	}
+
+	pgaio_io_set_target_smgr(ioh, reln, forknum, blocknum, nblocks, false);
+	pgaio_io_complete_readv(ioh, nblocks, (uint64) blocknum * BLCKSZ);
 }
 
 static int

@@ -26,6 +26,9 @@
 #include RELFILEINFO_HDR
 #include "storage/smgr.h"
 #include "port/pg_iovec.h"
+#if PG_MAJORVERSION_NUM >= 19
+#include "storage/aio.h"
+#endif
 
 #if PG_VERSION_NUM >= 150000
 #include "access/xlogutils.h"
@@ -251,7 +254,7 @@ inmem_readv(SMgrRelation reln, ForkNumber forknum, BlockNumber blkno,
 {
 	for (int i = 0; i < nblocks; i++)
 	{
-		inmem_read(reln, forknum, blkno, buffers[i]);
+		inmem_read(reln, forknum, blkno + i, buffers[i]);
 	}
 }
 #endif
@@ -370,16 +373,33 @@ inmem_maxcombine(SMgrRelation reln, ForkNumber forknum, BlockNumber blocknum)
 }
 
 /*
- * TODO(pg19-dev-plan N6): reads through the PG 18+ AIO interface. Until then
- * WAL redo on v19 fails if it has to read a page that is not in a buffer.
+ * Read start, called by the PG 18+ buffer manager for every read. The pages
+ * are copied synchronously, then the AIO handle is completed with
+ * pgaio_io_complete_readv(), a Pigeon core API for an smgr without a file.
  */
 static void
 inmem_startreadv(PgAioHandle *ioh, SMgrRelation reln, ForkNumber forknum,
 				 BlockNumber blocknum, void **buffers, BlockNumber nblocks)
 {
-	ereport(ERROR,
-			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-			 errmsg("inmem_smgr: asynchronous reads are not implemented yet")));
+	struct iovec *iov;
+	int			iovcnt;
+
+	/* Copy the pages, then complete the AIO handle without a file */
+	iovcnt = pgaio_io_get_iovec(ioh, &iov);
+	if (nblocks > iovcnt)
+		elog(ERROR, "inmem_smgr: read request too large: %u blocks, at most %d",
+			 nblocks, iovcnt);
+
+	inmem_readv(reln, forknum, blocknum, buffers, nblocks);
+
+	for (BlockNumber i = 0; i < nblocks; i++)
+	{
+		iov[i].iov_base = buffers[i];
+		iov[i].iov_len = BLCKSZ;
+	}
+
+	pgaio_io_set_target_smgr(ioh, reln, forknum, blocknum, nblocks, false);
+	pgaio_io_complete_readv(ioh, nblocks, (uint64) blocknum * BLCKSZ);
 }
 
 static int
