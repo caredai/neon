@@ -193,7 +193,6 @@ def test_import_at_2bil(
 # Constants and macros copied from PostgreSQL multixact.c and headers. These are needed to
 # calculate the SLRU segments that a particular multixid or multixid-offsets falls into.
 BLCKSZ = 8192
-MULTIXACT_OFFSETS_PER_PAGE = int(BLCKSZ / 4)
 SLRU_PAGES_PER_SEGMENT = 32
 MXACT_MEMBER_BITS_PER_XACT = 8
 MXACT_MEMBER_FLAGS_PER_BYTE = 1
@@ -204,8 +203,10 @@ MULTIXACT_MEMBERGROUPS_PER_PAGE = int(BLCKSZ / MULTIXACT_MEMBERGROUP_SIZE)
 MULTIXACT_MEMBERS_PER_PAGE = MULTIXACT_MEMBERGROUPS_PER_PAGE * MULTIXACT_MEMBERS_PER_MEMBERGROUP
 
 
-def MultiXactIdToOffsetSegment(xid: int):
-    return int(xid / (SLRU_PAGES_PER_SEGMENT * MULTIXACT_OFFSETS_PER_PAGE))
+def MultiXactIdToOffsetSegment(xid: int, pg_version: int):
+    # MultiXactOffset is 64 bits wide since PostgreSQL 19
+    offsets_per_page = int(BLCKSZ / (8 if pg_version >= 19 else 4))
+    return int(xid / (SLRU_PAGES_PER_SEGMENT * offsets_per_page))
 
 
 def MXOffsetToMemberSegment(off: int):
@@ -257,13 +258,16 @@ def advance_multixid_to(
     # missing. That's OK for our purposes. Autovacuum will print some warnings about the
     # missing segments, but will clean it up by truncating the SLRUs up to the new value,
     # closing the gap.
-    segname = f"{MultiXactIdToOffsetSegment(next_multi_xid):04X}"
+    pg_version = int(pg_bin.pg_version)
+    segname = f"{MultiXactIdToOffsetSegment(next_multi_xid, pg_version):04X}"
     log.info(f"Creating dummy segment pg_multixact/offsets/{segname}")
     with open(vanilla_pg.pgdatadir / "pg_multixact" / "offsets" / segname, "w") as of:
         of.write("\0" * SLRU_PAGES_PER_SEGMENT * BLCKSZ)
         of.flush()
 
-    segname = f"{MXOffsetToMemberSegment(next_multi_offset):04X}"
+    # The members SLRU uses long (15-digit) segment names since PostgreSQL 19
+    width = 15 if pg_version >= 19 else 4
+    segname = f"{MXOffsetToMemberSegment(next_multi_offset):0{width}X}"
     log.info(f"Creating dummy segment pg_multixact/members/{segname}")
     with open(vanilla_pg.pgdatadir / "pg_multixact" / "members" / segname, "w") as of:
         of.write("\0" * SLRU_PAGES_PER_SEGMENT * BLCKSZ)
@@ -455,10 +459,14 @@ $$;
     log.info(f"next_multixact_id after restart: {next_multixact_id_after_restart}")
     assert next_multixact_id_after_restart >= next_multixact_id_before_restart
 
-    # The multi-offset should wrap around as well
+    # Before PostgreSQL 19 the multi-offset should wrap around as well. Since 19
+    # MultiXactOffset is 64 bits wide and must continue past 2^32 instead.
     cur.execute("select next_multi_offset from pg_control_checkpoint()")
     next_multi_offset_after_restart = int(
         query_scalar(cur, "select next_multi_offset from pg_control_checkpoint()")
     )
     log.info(f"next_multi_offset after restart: {next_multi_offset_after_restart}")
-    assert next_multi_offset_after_restart < 100000
+    if int(env.pg_version) >= 19:
+        assert next_multi_offset_after_restart > 0xFFFFFFFF
+    else:
+        assert next_multi_offset_after_restart < 100000
