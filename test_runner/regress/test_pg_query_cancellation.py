@@ -194,6 +194,20 @@ def connect_works_correctly(
                 """
             )
             assert cur.fetchone() == ([True],)
+            # PostgreSQL 19 sets pd_prune_xid on insert, so on-access pruning
+            # of catalog pages (e.g. pg_statistic during planning) pins the
+            # visibility map, which needs the VM fork's size. Prewarm the VM
+            # and FSM forks too, so that size is cached before the
+            # failpoints are enabled.
+            cur.execute(
+                """
+                select coalesce(array_agg(distinct (pg_prewarm(c.oid::regclass, 'buffer', f.fork) >= 0)), '{true}')
+                from pg_class c, (values ('vm'), ('fsm')) f(fork)
+                where c.oid < 16384 AND c.relkind IN ('i', 'r')
+                  AND pg_relation_size(c.oid, f.fork) > 0;
+                """
+            )
+            assert cur.fetchone() == ([True],)
 
     # Enable failpoint
     fp_enable()
