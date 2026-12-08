@@ -1,11 +1,9 @@
 name: Lint Release PR
 
+# [pigeon] Automatic triggers removed: this workflow needs Neon's self-hosted
+# runners or secrets (pg19-dev-plan Q1). Run it by hand once it works here.
 on:
-  pull_request:
-    branches:
-      - release
-      - release-proxy
-      - release-compute
+  workflow_dispatch:
 
 permissions:
   contents: read

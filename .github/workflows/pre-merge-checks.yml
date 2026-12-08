@@ -1,13 +1,9 @@
 name: Pre-merge checks
 
+# [pigeon] Automatic triggers removed: this workflow needs Neon's self-hosted
+# runners or secrets (pg19-dev-plan Q1). Run it by hand once it works here.
 on:
-  pull_request:
-    paths:
-      - .github/workflows/_check-codestyle-python.yml
-      - .github/workflows/_check-codestyle-rust.yml
-      - .github/workflows/build-build-tools-image.yml
-      - .github/workflows/pre-merge-checks.yml
-  merge_group:
+  workflow_dispatch:
 
 defaults:
   run:

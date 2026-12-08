@@ -1,8 +1,9 @@
 name: Create storage release PR
 
+# [pigeon] Automatic triggers removed: this workflow needs Neon's self-hosted
+# runners or secrets (pg19-dev-plan Q1). Run it by hand once it works here.
 on:
-  schedule:
-    - cron: '0 6 * * FRI'
+  workflow_dispatch:
 
 jobs:
   create-release-pr:

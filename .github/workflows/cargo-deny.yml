@@ -1,13 +1,14 @@
 name: cargo deny checks
 
+# [pigeon] Automatic triggers removed: this workflow needs Neon's self-hosted
+# runners or secrets (pg19-dev-plan Q1). Run it by hand once it works here.
 on:
+  workflow_dispatch:
   workflow_call:
     inputs:
       build-tools-image:
         required: false
         type: string
-  schedule:
-    - cron: '0 10 * * *'
 
 permissions:
   contents: read
