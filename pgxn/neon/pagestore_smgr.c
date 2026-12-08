@@ -63,6 +63,7 @@
 #endif
 #include "storage/fsm_internals.h"
 #include "storage/md.h"
+#include "storage/proc.h"
 #include "storage/smgr.h"
 
 #include "bitmap.h"
@@ -2441,6 +2442,30 @@ static const struct f_smgr neon_smgr =
 #endif
 };
 
+#if PG_MAJORVERSION_NUM >= 19
+/*
+ * Per-backend pin limit (get_pin_limit_hook).
+ *
+ * A read stream looks ahead, and issues prefetch advice, only for blocks it
+ * may pin. PostgreSQL's default limit is a fair share of shared buffers,
+ * NBuffers / (MaxBackends + NUM_AUXILIARY_PROCS). A compute has many
+ * connection slots for little memory (a 0.25 CU compute has 128 MB of
+ * shared buffers and 901 connections), so that share is a handful of
+ * buffers, and VACUUM and bitmap heap scans then wait for every block in
+ * turn. A pageserver read costs far more than a local disk read, so let a
+ * backend pin as many buffers as its prefetch ring holds, but never more
+ * than a quarter of shared buffers.
+ */
+static uint32
+neon_get_pin_limit(void)
+{
+	uint32		fair_share = NBuffers / (MaxBackends + NUM_AUXILIARY_PROCS);
+	uint32		ring = Min((uint32) readahead_buffer_size, (uint32) NBuffers / 4);
+
+	return Max(fair_share, ring);
+}
+#endif
+
 /*
  * Install the neon smgr. Called from _PG_init() when a pageserver is
  * configured.
@@ -2450,6 +2475,7 @@ neon_install_smgr(void)
 {
 #if PG_MAJORVERSION_NUM >= 19
 	(void) smgrregister(&neon_smgr);
+	get_pin_limit_hook = neon_get_pin_limit;
 	start_unlogged_build_hook = neon_start_unlogged_build;
 	finish_unlogged_build_phase_1_hook = neon_finish_unlogged_build_phase_1;
 	end_unlogged_build_hook = neon_end_unlogged_build;
