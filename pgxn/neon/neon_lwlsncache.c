@@ -130,7 +130,8 @@ LwLsnCacheShmemRequest(void)
 {
 	Size requested_size = sizeof(LwLsnCacheCtl);
 
-	requested_size += hash_estimate_size(lwlsn_cache_size, sizeof(LastWrittenLsnCacheEntry));
+	/* +1: see LwLsnCacheShmemInit() */
+	requested_size += hash_estimate_size(lwlsn_cache_size + 1, sizeof(LastWrittenLsnCacheEntry));
 
 	RequestAddinShmemSpace(requested_size);
 #if PG_MAJORVERSION_NUM >= 19
@@ -151,8 +152,13 @@ LwLsnCacheShmemInit(void)
 	{
 		info.keysize = sizeof(BufferTag);
 		info.entrysize = sizeof(LastWrittenLsnCacheEntry);
+		/*
+		 * +1 because a new entry is added to the hash table before the
+		 * least recently used one is evicted. Since PostgreSQL 19 a shared
+		 * hash table cannot grow past its size, even by one entry.
+		 */
 		lastWrittenLsnCache = NeonShmemInitHash("last_written_lsn_cache",
-			lwlsn_cache_size, lwlsn_cache_size,
+			lwlsn_cache_size + 1, lwlsn_cache_size + 1,
 										&info,
 										HASH_ELEM | HASH_BLOBS);
 		LwLsnCache = ShmemInitStruct("neon/LwLsnCacheCtl", sizeof(LwLsnCacheCtl), &found);
