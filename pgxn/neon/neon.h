@@ -50,6 +50,8 @@ extern uint32		WAIT_EVENT_NEON_WAL_DL;
 #endif
 
 
+extern void neon_check_for_interrupts(void);
+
 #define NEON_TAG "[NEON_SMGR] "
 #define neon_log(tag, fmt, ...) ereport(tag,                                  \
 										(errmsg(NEON_TAG fmt, ##__VA_ARGS__), \

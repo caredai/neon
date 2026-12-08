@@ -488,7 +488,7 @@ pageserver_connect(shardno_t shard_no, int elevel)
 			pg_usleep(shard->delay_us - us_since_last_attempt);
 
 			/* At least we should handle cancellations here */
-			CHECK_FOR_INTERRUPTS();
+			neon_check_for_interrupts();
 
 			now = GetCurrentTimestamp();
 			us_since_last_attempt = (int64) (now - shard->last_reconnect_time);
@@ -629,7 +629,7 @@ pageserver_connect(shardno_t shard_no, int elevel)
 					{
 						ResetLatch(MyLatch);
 						/* query cancellation, backend shutdown */
-						CHECK_FOR_INTERRUPTS();
+						neon_check_for_interrupts();
 					}
 					if (rc & WL_SOCKET_READABLE)
 						break;
@@ -651,7 +651,7 @@ pageserver_connect(shardno_t shard_no, int elevel)
 					{
 						ResetLatch(MyLatch);
 						/* query cancellation, backend shutdown */
-						CHECK_FOR_INTERRUPTS();
+						neon_check_for_interrupts();
 					}
 					if (rc & WL_SOCKET_WRITEABLE)
 						break;
@@ -748,7 +748,7 @@ pageserver_connect(shardno_t shard_no, int elevel)
 									WAIT_EVENT_NEON_PS_CONFIGURING);
 			ResetLatch(MyLatch);
 
-			CHECK_FOR_INTERRUPTS();
+			neon_check_for_interrupts();
 
 			/* Data available in socket? */
 			if (event.events & WL_SOCKET_READABLE)
@@ -890,7 +890,7 @@ retry:
 									 WAIT_EVENT_NEON_PS_READ);
 		ResetLatch(MyLatch);
 
-		CHECK_FOR_INTERRUPTS();
+		neon_check_for_interrupts();
 
 		/* Data available in socket? */
 		if (noccurred > 0 && (occurred_event.events & WL_SOCKET_READABLE) != 0)

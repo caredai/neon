@@ -944,3 +944,50 @@ neon_ExecutorEnd(QueryDesc *queryDesc)
 	else
 		standard_ExecutorEnd(queryDesc);
 }
+
+/*
+ * CHECK_FOR_INTERRUPTS() for code that waits on the pageserver.
+ *
+ * Since PostgreSQL 18, smgr.c holds interrupts across every smgr call, so a
+ * query cancel, statement timeout or termination that arrives while a
+ * backend waits for the pageserver inside one would not be processed until
+ * the pageserver answers; with a stuck pageserver the backend cannot be
+ * cancelled at all, and a fast shutdown hangs. This processes a pending
+ * cancel or die anyway, as PostgreSQL 17 did at the same points.
+ *
+ * That is safe here: these waits already raise an ERROR when the pageserver
+ * connection fails, and error recovery resets the holdoff count. smgr.c
+ * holds interrupts so that absorbing a ProcSignalBarrier cannot call
+ * smgrreleaseall() underneath an smgr call, so a pending barrier is kept
+ * pending and absorbed at the next ordinary CHECK_FOR_INTERRUPTS().
+ */
+void
+neon_check_for_interrupts(void)
+{
+	CHECK_FOR_INTERRUPTS();
+#if PG_MAJORVERSION_NUM >= 18
+	if (InterruptPending && (QueryCancelPending || ProcDiePending) &&
+		InterruptHoldoffCount > 0 && CritSectionCount == 0)
+	{
+		uint32		saved_holdoff = InterruptHoldoffCount;
+		bool		saved_barrier = ProcSignalBarrierPending;
+
+		ProcSignalBarrierPending = false;
+		InterruptHoldoffCount = 0;
+		PG_TRY();
+		{
+			ProcessInterrupts();
+		}
+		PG_FINALLY();
+		{
+			if (saved_barrier)
+			{
+				ProcSignalBarrierPending = true;
+				InterruptPending = true;
+			}
+		}
+		PG_END_TRY();
+		InterruptHoldoffCount = saved_holdoff;
+	}
+#endif
+}

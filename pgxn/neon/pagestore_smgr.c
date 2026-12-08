@@ -2266,8 +2266,10 @@ neon_maxcombine(SMgrRelation reln, ForkNumber forknum, BlockNumber blocknum)
  * Pigeon core API for an smgr without a file descriptor. The completion
  * callbacks (buffer validation) run before this function returns.
  *
- * The core holds interrupts while this runs, so a query cancel is not
- * processed while waiting for the pageserver.
+ * The core holds interrupts while this runs. The pageserver waits call
+ * neon_check_for_interrupts(), which still processes a query cancel or
+ * terminate request here; the resulting ERROR takes the same path as a
+ * pageserver error raised by neon_readv().
  */
 static void
 neon_startreadv(PgAioHandle *ioh, SMgrRelation reln, ForkNumber forknum,

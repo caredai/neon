@@ -740,7 +740,7 @@ prefetch_wait_for(uint64 ring_index)
 			result = false;
 			break;
 		}
-		CHECK_FOR_INTERRUPTS();
+		neon_check_for_interrupts();
 	}
 
 	if (result)
