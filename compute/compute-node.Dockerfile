@@ -423,7 +423,7 @@ RUN \
 # Build h3_pg
 #
 #########################################################################################
-FROM build-deps AS h3-pg-src
+FROM build-deps AS h3-pg-src-v17
 ARG PG_VERSION
 WORKDIR /ext-src
 
@@ -441,7 +441,32 @@ RUN wget https://github.com/zachasme/h3-pg/archive/refs/tags/v4.1.3.tar.gz -O h3
     echo "5c17f09a820859ffe949f847bebf1be98511fb8f1bd86f94932512c00479e324 h3-pg.tar.gz" | sha256sum --check && \
     mkdir h3-pg-src && cd h3-pg-src && tar xzf ../h3-pg.tar.gz --strip-components=1 -C .
 
-FROM pg-build AS h3-pg-build
+# PIGEON: v19 builds caredai/h3-pg, a mirror of postgis/h3-pg, at main f8868e0
+# (2026-11-29). The last release, v4.5.0, predates PG 19 support (CI since 7b3f547).
+# This h3-pg bundles H3 core 4.6.0 through CMake FetchContent (checksummed) and links
+# it statically, so there is no separate h3 build. Its extension version is 4.6.0dev.
+FROM build-deps AS h3-pg-src-v19
+ARG PG_VERSION
+WORKDIR /ext-src
+RUN wget https://github.com/caredai/h3-pg/archive/f8868e05985a4f815cf70b4d136dff14c6b66e27.tar.gz -O h3-pg.tar.gz && \
+    echo "fcc97ab4751a212b7a6803146bfd7a3fbeda687eab9b25b66ba88b86da36116e h3-pg.tar.gz" | sha256sum --check && \
+    mkdir h3-pg-src && cd h3-pg-src && tar xzf ../h3-pg.tar.gz --strip-components=1 -C .
+
+FROM h3-pg-src-${PG_VERSION} AS h3-pg-src
+
+FROM pg-build AS h3-pg-build-v19
+COPY --from=h3-pg-src /ext-src/ /ext-src/
+COPY --from=postgis-build /usr/local/pgsql/ /usr/local/pgsql/
+WORKDIR /ext-src/h3-pg-src
+RUN cmake -B build -GNinja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+        -DPostgreSQL_CONFIG=/usr/local/pgsql/bin/pg_config && \
+    cmake --build build -j $(getconf _NPROCESSORS_ONLN) && \
+    cmake --install build --component h3-pg && \
+    rm -rf build && \
+    echo 'trusted = true' >> /usr/local/pgsql/share/extension/h3.control && \
+    echo 'trusted = true' >> /usr/local/pgsql/share/extension/h3_postgis.control
+
+FROM pg-build AS h3-pg-build-v17
 COPY --from=h3-pg-src /ext-src/ /ext-src/
 WORKDIR /ext-src/h3-src
 RUN mkdir build && cd build && \
@@ -458,6 +483,8 @@ RUN ls -l && \
     make -j $(getconf _NPROCESSORS_ONLN) install && \
     echo 'trusted = true' >> /usr/local/pgsql/share/extension/h3.control && \
     echo 'trusted = true' >> /usr/local/pgsql/share/extension/h3_postgis.control
+
+FROM h3-pg-build-${PG_VERSION} AS h3-pg-build
 
 #########################################################################################
 #
@@ -1286,6 +1313,31 @@ USER root
 
 #########################################################################################
 #
+# Layer "rust extensions pgrx19"
+#
+# PIGEON: the PG 19 releases of pg_session_jwt, anon and pg_tiktoken (pg19-dev-plan
+# X3) use pgrx 0.19; their lock files resolve to 0.19.5. Same toolchain pin and clang
+# as the pgrx20 layer.
+#
+#########################################################################################
+FROM pg-build-with-cargo AS rust-extensions-build-pgrx19
+ARG PG_VERSION
+ENV RUSTUP_TOOLCHAIN=1.100.1
+
+USER root
+RUN apt-get update && \
+    apt-get install --no-install-recommends --no-install-suggests -y clang-14 && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+USER nonroot
+
+RUN rustup toolchain install --profile minimal "${RUSTUP_TOOLCHAIN}" && \
+    cargo install --locked --version 0.19.5 cargo-pgrx && \
+    /bin/bash -c 'cargo pgrx init --pg${PG_VERSION:1}=/usr/local/pgsql/bin/pg_config'
+
+USER root
+
+#########################################################################################
+#
 # Layers "pg-onnx-build" and "pgrag-build"
 # Compile "pgrag" extensions
 #
@@ -1456,7 +1508,7 @@ FROM pg_graphql-build-${PG_VERSION} AS pg_graphql-build
 #
 #########################################################################################
 
-FROM build-deps AS pg_tiktoken-src
+FROM build-deps AS pg_tiktoken-src-v17
 ARG PG_VERSION
 
 # doesn't use releases
@@ -1468,11 +1520,31 @@ RUN wget https://github.com/kelvich/pg_tiktoken/archive/9118dd4549b7d8c0bbc98e04
     sed -i 's/pgrx = { version = "=0.12.6",/pgrx = { version = "0.12.9",/g' Cargo.toml && \
     sed -i 's/pgrx-tests = "=0.12.6"/pgrx-tests = "0.12.9"/g' Cargo.toml
 
-FROM rust-extensions-build-pgrx12 AS pg_tiktoken-build
+# PIGEON: v19 uses main 99cb61d1f6 (2026-08-25), which adds the pg19 feature on
+# pgrx =0.19.2; bump it to the 0.19.5 of the pgrx19 layer.
+FROM build-deps AS pg_tiktoken-src-v19
+ARG PG_VERSION
+WORKDIR /ext-src
+RUN wget https://github.com/kelvich/pg_tiktoken/archive/99cb61d1f64b8c4aeb2fe7c5f7839fba54a7ccbf.tar.gz -O pg_tiktoken.tar.gz && \
+    echo "de540c9783e79cefa790ecc3bbd6f2ca122c34a36e200d8a858ba7a0f99b409b pg_tiktoken.tar.gz" | sha256sum --check && \
+    mkdir pg_tiktoken-src && cd pg_tiktoken-src && tar xzf ../pg_tiktoken.tar.gz --strip-components=1 -C . && \
+    sed -i 's/=0\.19\.2"/=0.19.5"/g' Cargo.toml
+
+FROM pg_tiktoken-src-${PG_VERSION} AS pg_tiktoken-src
+
+FROM rust-extensions-build-pgrx12 AS pg_tiktoken-build-v17
 COPY --from=pg_tiktoken-src /ext-src/ /ext-src/
 WORKDIR /ext-src/pg_tiktoken-src
 RUN cargo pgrx install --release && \
     echo "trusted = true" >> /usr/local/pgsql/share/extension/pg_tiktoken.control
+
+FROM rust-extensions-build-pgrx19 AS pg_tiktoken-build-v19
+COPY --from=pg_tiktoken-src /ext-src/ /ext-src/
+WORKDIR /ext-src/pg_tiktoken-src
+RUN cargo pgrx install --release --no-default-features --features pg19 && \
+    echo "trusted = true" >> /usr/local/pgsql/share/extension/pg_tiktoken.control
+
+FROM pg_tiktoken-build-${PG_VERSION} AS pg_tiktoken-build
 
 #########################################################################################
 #
@@ -1514,7 +1586,7 @@ RUN if [ -d pgx_ulid-src ]; then \
 #
 #########################################################################################
 
-FROM build-deps AS pg_session_jwt-src
+FROM build-deps AS pg_session_jwt-src-v17
 ARG PG_VERSION
 
 # NOTE: local_proxy depends on the version of pg_session_jwt
@@ -1530,10 +1602,33 @@ RUN wget https://github.com/neondatabase/pg_session_jwt/archive/refs/tags/v0.3.1
     sed -i 's/pgrx-macros = "=0.12.6"/pgrx-macros = "=0.12.9"/g' pgrx-tests/Cargo.toml && \
     sed -i 's/pgrx-pg-config = "=0.12.6"/pgrx-pg-config = "=0.12.9"/g' pgrx-tests/Cargo.toml
 
-FROM rust-extensions-build-pgrx12 AS pg_session_jwt-build
+# PIGEON: v19 uses main 137bbd39fb (2026-11-30, extension version 0.5.0), which adds
+# the pg19 feature on pgrx 0.19.5; the latest tag, v0.5.0, predates it. local_proxy
+# (proxy/src/serverless/local_conn_pool.rs) still expects 0.3.1; Pigeon does not run
+# local_proxy, so v19 is not held back for it.
+FROM build-deps AS pg_session_jwt-src-v19
+ARG PG_VERSION
+WORKDIR /ext-src
+RUN wget https://github.com/neondatabase/pg_session_jwt/archive/137bbd39fb48d73b098b61aa62da3fc09936758b.tar.gz -O pg_session_jwt.tar.gz && \
+    echo "0b65e83293ecff2b410c93c9c9489a2d81b8d271f63b25530c2bd689649462d9 pg_session_jwt.tar.gz" | sha256sum --check && \
+    mkdir pg_session_jwt-src && cd pg_session_jwt-src && tar xzf ../pg_session_jwt.tar.gz --strip-components=1 -C . && \
+    sed -i 's/^pgrx = "0\.19\.5"$/pgrx = { version = "0.19.5", features = [ "unsafe-postgres" ] }/' Cargo.toml && \
+    sed -i 's/^pgrx = "=0\.19\.5"$/pgrx = { version = "=0.19.5", features = [ "unsafe-postgres" ] }/' pgrx-tests/Cargo.toml && \
+    grep -q unsafe-postgres Cargo.toml
+
+FROM pg_session_jwt-src-${PG_VERSION} AS pg_session_jwt-src
+
+FROM rust-extensions-build-pgrx12 AS pg_session_jwt-build-v17
 COPY --from=pg_session_jwt-src /ext-src/ /ext-src/
 WORKDIR /ext-src/pg_session_jwt-src
 RUN cargo pgrx install --release
+
+FROM rust-extensions-build-pgrx19 AS pg_session_jwt-build-v19
+COPY --from=pg_session_jwt-src /ext-src/ /ext-src/
+WORKDIR /ext-src/pg_session_jwt-src
+RUN cargo pgrx install --release --no-default-features --features pg19
+
+FROM pg_session_jwt-build-${PG_VERSION} AS pg_session_jwt-build
 
 #########################################################################################
 #
@@ -1541,7 +1636,7 @@ RUN cargo pgrx install --release
 # compile anon extension
 #
 #########################################################################################
-FROM pg-build AS pg_anon-src
+FROM pg-build AS pg_anon-src-v17
 ARG PG_VERSION
 COPY --from=pg-build /usr/local/pgsql/ /usr/local/pgsql/
 WORKDIR /ext-src
@@ -1557,7 +1652,23 @@ RUN wget https://gitlab.com/dalibo/postgresql_anonymizer/-/archive/2.1.0/postgre
     sed -i 's/pgrx = "0.14.1"/pgrx = { version = "=0.14.1", features = [ "unsafe-postgres" ] }/g' Cargo.toml && \
     patch -p1 < /ext-src/anon_v2.patch
 
-FROM rust-extensions-build-pgrx14 AS pg-anon-pg-build
+# PIGEON: v19 uses anon 3.4.0 (2026-12-04), which adds the pg19 feature on pgrx
+# 0.19.3 (locked to 0.19.5). anon_v3.patch is anon_v2.patch rebased onto it: the
+# privileged-role grants move before the final RESET search_path, init.sql is unchanged.
+FROM pg-build AS pg_anon-src-v19
+ARG PG_VERSION
+WORKDIR /ext-src
+COPY compute/patches/anon_v3.patch .
+RUN wget https://gitlab.com/dalibo/postgresql_anonymizer/-/archive/3.4.0/postgresql_anonymizer-3.4.0.tar.gz -O pg_anon.tar.gz && \
+    echo "bf37fa28e61a459d0dbfe1f7bfa15a949a3a80e07cbfc673d636e334cf55d3dd  pg_anon.tar.gz" | sha256sum --check && \
+    mkdir pg_anon-src && cd pg_anon-src && tar xzf ../pg_anon.tar.gz --strip-components=1 -C . && \
+    sed -i 's/^pgrx = "0\.19\.3"$/pgrx = { version = "0.19.3", features = [ "unsafe-postgres" ] }/' Cargo.toml && \
+    grep -q unsafe-postgres Cargo.toml && \
+    patch -p1 < /ext-src/anon_v3.patch
+
+FROM pg_anon-src-${PG_VERSION} AS pg_anon-src
+
+FROM rust-extensions-build-pgrx14 AS pg-anon-pg-build-v17
 ARG PG_VERSION
 COPY --from=pg_anon-src /ext-src/ /ext-src/
 WORKDIR /ext-src
@@ -1566,6 +1677,18 @@ RUN cd pg_anon-src && \
     make -j $(getconf _NPROCESSORS_ONLN) install PG_CONFIG=/usr/local/pgsql/bin/pg_config PGVER=pg$(echo "$PG_VERSION" | sed 's/^v//') && \
     chmod -R a+r ../pg_anon-src && \
     echo 'trusted = true' >> /usr/local/pgsql/share/extension/anon.control;
+
+FROM rust-extensions-build-pgrx19 AS pg-anon-pg-build-v19
+ARG PG_VERSION
+COPY --from=pg_anon-src /ext-src/ /ext-src/
+WORKDIR /ext-src
+RUN cd pg_anon-src && \
+    make -j $(getconf _NPROCESSORS_ONLN) extension PG_CONFIG=/usr/local/pgsql/bin/pg_config PGVER=pg19 && \
+    make -j $(getconf _NPROCESSORS_ONLN) install PG_CONFIG=/usr/local/pgsql/bin/pg_config PGVER=pg19 && \
+    chmod -R a+r ../pg_anon-src && \
+    echo 'trusted = true' >> /usr/local/pgsql/share/extension/anon.control;
+
+FROM pg-anon-pg-build-${PG_VERSION} AS pg-anon-pg-build
 
 ########################################################################################
 
@@ -1721,12 +1844,28 @@ RUN make install -j $(getconf _NPROCESSORS_ONLN) && \
 
 FROM build-deps AS pg_repack-src
 ARG PG_VERSION
+# PIGEON: v19 pins master bdf2ce2b53 (2026-11-30). PG 19 support (PR #483) was merged
+# on 2026-05-01, after the last tag, ver_1.5.3. Its tests use pg_repack_v19.patch.
 WORKDIR /ext-src
-RUN wget https://github.com/reorg/pg_repack/archive/refs/tags/ver_1.5.2.tar.gz -O pg_repack.tar.gz && \
-    echo '4516cad42251ed3ad53ff619733004db47d5755acac83f75924cd94d1c4fb681 pg_repack.tar.gz' | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export PG_REPACK_URL=https://github.com/reorg/pg_repack/archive/refs/tags/ver_1.5.2.tar.gz \
+               PG_REPACK_CHECKSUM=4516cad42251ed3ad53ff619733004db47d5755acac83f75924cd94d1c4fb681 \
+    ;; \
+    "v19") \
+        export PG_REPACK_URL=https://github.com/reorg/pg_repack/archive/bdf2ce2b53b7faa5963dc0c3d0b6405d98ff1c01.tar.gz \
+               PG_REPACK_CHECKSUM=dff69b4b4985c6011a84bf3834704ab8894d140192f3e9e4415a5d3233994a74 \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget "${PG_REPACK_URL}" -O pg_repack.tar.gz && \
+    echo "${PG_REPACK_CHECKSUM} pg_repack.tar.gz" | sha256sum --check && \
     mkdir pg_repack-src && cd pg_repack-src && tar xzf ../pg_repack.tar.gz --strip-components=1 -C .
 
-FROM rust-extensions-build AS pg_repack-build
+# PIGEON: pg_repack is C only; rust-extensions-build (pgrx 0.11.3) cannot init PG 19.
+FROM pg-build AS pg_repack-build
 COPY --from=pg_repack-src /ext-src/ /ext-src/
 WORKDIR /ext-src/pg_repack-src
 RUN make -j $(getconf _NPROCESSORS_ONLN) && \
@@ -1928,6 +2067,12 @@ COPY --from=pgaudit-build /usr/local/pgsql/ /usr/local/pgsql/
 COPY --from=pgauditlogtofile-build /usr/local/pgsql/ /usr/local/pgsql/
 COPY --from=pg_jsonschema-build /usr/local/pgsql/ /usr/local/pgsql/
 COPY --from=pg_graphql-build /usr/local/pgsql/ /usr/local/pgsql/
+# PIGEON: pg19-dev-plan X3 and X5
+COPY --from=h3-pg-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pg_session_jwt-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pg-anon-pg-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pg_tiktoken-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pg_repack-build /usr/local/pgsql/ /usr/local/pgsql/
 
 #########################################################################################
 #
@@ -2166,6 +2311,15 @@ COPY --from=pg_graphql-src /ext-src/ /ext-src/
 # [pigeon] Tier-1 extensions (pg19-dev-plan X2) that the v17 set does not test.
 COPY --from=wal2json-src /ext-src/ /ext-src/
 COPY --from=pgaudit-src /ext-src/ /ext-src/
+# [pigeon] pg19-dev-plan X3 and X5. pg_repack_v19.patch is pg_repack.patch rebased
+# onto master, whose test list in regress/Makefile has grown.
+COPY --from=h3-pg-src /ext-src/h3-pg-src /ext-src/h3-pg-src
+COPY --from=pg_session_jwt-src /ext-src/ /ext-src/
+COPY --from=pg_tiktoken-src /ext-src/ /ext-src/
+COPY --from=pg_repack-src /ext-src/ /ext-src/
+COPY --from=pg_repack-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY compute/patches/pg_repack_v19.patch /ext-src
+RUN cd /ext-src/pg_repack-src && patch -p1 </ext-src/pg_repack_v19.patch && rm -f /ext-src/pg_repack_v19.patch
 
 FROM extension-tests-${PG_VERSION} AS extension-tests
 ARG PG_VERSION

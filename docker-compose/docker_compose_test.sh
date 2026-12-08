@@ -109,10 +109,10 @@ for pg_version in ${TEST_VERSION_ONLY-17 19}; do
 
         EXT_SKIP=timescaledb-src,rdkit-src,pg_jsonschema-src,kq_imcx-src,wal2json_2_5-src,rag_jina_reranker_v1_tiny_en-src,rag_bge_small_en_v15-src
         if [[ ${pg_version} -ge 19 ]]; then
-            # [pigeon] Not in the v19 image: h3 (X5), pg_repack, pg_session_jwt and
-            # pg_tiktoken (X3), pgx_ulid (deferred), and the extensions Neon
-            # deprecated. pg_jsonschema is built for v19 (X4), so its tests run.
-            EXT_SKIP=timescaledb-src,rdkit-src,kq_imcx-src,rag_jina_reranker_v1_tiny_en-src,rag_bge_small_en_v15-src,h3-pg-src,pg_repack-src,pg_session_jwt-src,pg_tiktoken-src,pgx_ulid-src,pg_ivm-src,pgrag-src,plv8-src,online_advisor-src
+            # [pigeon] Not in the v19 image: pgx_ulid (deferred) and the extensions
+            # Neon deprecated. pg_jsonschema (X4), h3 (X5), pg_repack, pg_session_jwt
+            # and pg_tiktoken (X3) are built for v19, so their tests run.
+            EXT_SKIP=timescaledb-src,rdkit-src,kq_imcx-src,rag_jina_reranker_v1_tiny_en-src,rag_bge_small_en_v15-src,pgx_ulid-src,pg_ivm-src,pgrag-src,plv8-src,online_advisor-src
         fi
         docker compose exec -e USE_PGXS=1 -e SKIP="${EXT_SKIP}" \
         -e RUN_FIRST=hll-src,postgis-src,pgtap-src -e PARALLEL_COMPUTES="${PARALLEL_COMPUTES}" \
