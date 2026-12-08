@@ -164,7 +164,13 @@ log_newpages_copy(NRelFileInfo * rinfo, ForkNumber forkNum, BlockNumber blkno,
 					 page_std);
 	}
 
-	return ProcLastRecPtr;
+	/*
+	 * log_newpages() does not return the LSN, and ProcLastRecPtr is the
+	 * *start* of the last record. Return its end, as log_newpage() does: the
+	 * page LSN and last-written LSN must cover the whole record, or a later
+	 * read may be served the page as of before this image.
+	 */
+	return XactLastRecEnd;
 }
 #endif /* PG_MAJORVERSION_NUM >= 17 */
 
@@ -216,6 +222,7 @@ neon_wallog_pagev(SMgrRelation reln, ForkNumber forknum, BlockNumber blocknum,
 		XLogRecPtr	recptr;
 		recptr = log_newpages_copy(&InfoFromSMgrRel(reln), forknum, blocknum,
 								   nblocks, (Page *) buffers, false);
+		XLogFlush(recptr);
 
 		for (int i = 0; i < nblocks; i++)
 			PageSetLSN(unconstify(char *, buffers[i]), recptr);
