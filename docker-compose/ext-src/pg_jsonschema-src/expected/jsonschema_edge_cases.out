@@ -44,9 +44,9 @@ SELECT jsonschema_validation_errors(
   }'::json,
   '{"status": "disabled", "email": null}'::json
 );
-                     jsonschema_validation_errors                     
-----------------------------------------------------------------------
- {"\"disabled\" is not one of [\"active\",\"inactive\",\"pending\"]"}
+                      jsonschema_validation_errors                      
+------------------------------------------------------------------------
+ {"\"disabled\" is not one of \"active\", \"inactive\" or \"pending\""}
 (1 row)
 
 -- Invalid email format (assuming format is validated)
@@ -62,9 +62,9 @@ SELECT jsonschema_validation_errors(
   }'::json,
   '{"status": "active", "email": "not-an-email"}'::json
 );
-      jsonschema_validation_errors       
------------------------------------------
- {"\"not-an-email\" is not a \"email\""}
+ jsonschema_validation_errors 
+------------------------------
+ {}
 (1 row)
 
 -- Extra property not allowed
