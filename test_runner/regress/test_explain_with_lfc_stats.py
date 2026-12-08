@@ -49,6 +49,10 @@ WITH (fillfactor='100');
         "insert into pgbench_accounts(aid,bid,abalance,filler) select aid, (aid - 1) / 100000 + 1, 0, '' from generate_series(1, 100000) as aid;"
     )
 
+    # With 1MB of shared buffers the bulk-read ring is the whole pinning budget
+    # on v19 (the neon pin limit lets a read stream pin the ring), so the scan
+    # may leave no page in shared buffers: check only that buffer usage is
+    # reported, the file cache counters are what this test is about.
     log.info(f"warming up caches with sequential scan in {endpoint.connstr()}")
     cur.execute("SELECT * FROM pgbench_accounts WHERE abalance > 0")
 
@@ -58,7 +62,7 @@ WITH (fillfactor='100');
     plan = "\n".join(r[0] for r in rows)
     log.debug(plan)
     assert "Seq Scan on pgbench_accounts" in plan
-    assert "Buffers: shared hit" in plan
+    assert "Buffers: shared" in plan
     assert "File cache: hits=" not in plan
     log.info("running explain analyze WITH LFC values to verify they do now show up")
     cur.execute(
@@ -68,7 +72,7 @@ WITH (fillfactor='100');
     plan = "\n".join(r[0] for r in rows)
     log.debug(plan)
     assert "Seq Scan on pgbench_accounts" in plan
-    assert "Buffers: shared hit" in plan
+    assert "Buffers: shared" in plan
     assert "File cache: hits=" in plan
     log.info("running explain analyze WITH LFC values to verify json output")
     cur.execute(
