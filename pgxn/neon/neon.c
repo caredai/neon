@@ -960,6 +960,14 @@ neon_ExecutorEnd(QueryDesc *queryDesc)
  * holds interrupts so that absorbing a ProcSignalBarrier cannot call
  * smgrreleaseall() underneath an smgr call, so a pending barrier is kept
  * pending and absorbed at the next ordinary CHECK_FOR_INTERRUPTS().
+ *
+ * Only smgr.c's own hold is overridden: the request is processed when the
+ * holdoff count is exactly 1. Any other hold stays in force, as it did on
+ * PostgreSQL 17: a buffer content lock (BufferLockAcquire() holds
+ * interrupts on PG 19), another LWLock, or an explicit HOLD_INTERRUPTS()
+ * such as CommitTransaction()'s after the commit record, where an ERROR
+ * would become a PANIC ("cannot abort transaction ..., it was already
+ * committed"). A wait with such a hold is not cancellable, as on PG 17.
  */
 void
 neon_check_for_interrupts(void)
@@ -967,7 +975,7 @@ neon_check_for_interrupts(void)
 	CHECK_FOR_INTERRUPTS();
 #if PG_MAJORVERSION_NUM >= 18
 	if (InterruptPending && (QueryCancelPending || ProcDiePending) &&
-		InterruptHoldoffCount > 0 && CritSectionCount == 0)
+		InterruptHoldoffCount == 1 && CritSectionCount == 0)
 	{
 		uint32		saved_holdoff = InterruptHoldoffCount;
 		bool		saved_barrier = ProcSignalBarrierPending;
