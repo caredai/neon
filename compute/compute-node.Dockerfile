@@ -2163,6 +2163,9 @@ COPY --from=pg_roaringbitmap-src /ext-src/ /ext-src/
 COPY --from=pg_semver-src /ext-src/ /ext-src/
 COPY --from=pg_partman-src /ext-src/ /ext-src/
 COPY --from=pg_graphql-src /ext-src/ /ext-src/
+# [pigeon] Tier-1 extensions (pg19-dev-plan X2) that the v17 set does not test.
+COPY --from=wal2json-src /ext-src/ /ext-src/
+COPY --from=pgaudit-src /ext-src/ /ext-src/
 
 FROM extension-tests-${PG_VERSION} AS extension-tests
 ARG PG_VERSION

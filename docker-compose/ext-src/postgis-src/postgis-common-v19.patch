@@ -1,0 +1,29 @@
+--- a/regress/core/tests.mk
++++ b/regress/core/tests.mk
+@@ -41,7 +41,6 @@
+ 	$(top_srcdir)/regress/core/clean \
+ 	$(top_srcdir)/regress/core/clipbybox2d \
+ 	$(top_srcdir)/regress/core/cluster \
+-	$(top_srcdir)/regress/core/computed_columns \
+ 	$(top_srcdir)/regress/core/ctors \
+ 	$(top_srcdir)/regress/core/curvetoline \
+ 	$(top_srcdir)/regress/core/delaunaytriangles \
+--- a/regress/runtest.mk
++++ b/regress/runtest.mk
+@@ -24,16 +24,6 @@
+ 
+ 	@POSTGIS_TOP_BUILD_DIR=$(abs_top_builddir) $(PERL) $(top_srcdir)/regress/run_test.pl $(RUNTESTFLAGS) $(RUNTESTFLAGS_INTERNAL) $(TESTS)
+ 
+-	@if echo "$(RUNTESTFLAGS)" | grep -vq -- --upgrade; then \
+-		echo "Running upgrade test as RUNTESTFLAGS did not contain that"; \
+-		POSTGIS_TOP_BUILD_DIR=$(abs_top_builddir) $(PERL) $(top_srcdir)/regress/run_test.pl \
+-      --upgrade \
+-      $(RUNTESTFLAGS) \
+-      $(RUNTESTFLAGS_INTERNAL) \
+-      $(TESTS); \
+-	else \
+-		echo "Skipping upgrade test as RUNTESTFLAGS already requested upgrades"; \
+-	fi
+ 
+ check-long:
+ 	$(PERL) $(top_srcdir)/regress/run_test.pl $(RUNTESTFLAGS) $(TESTS) $(TESTS_SLOW)

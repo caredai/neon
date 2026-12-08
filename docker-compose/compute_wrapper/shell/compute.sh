@@ -77,14 +77,30 @@ else
   fi
 fi
 
-if [[ ${PG_VERSION} -ge 17 ]]; then
+if [[ ${PG_VERSION} -ge 19 ]]; then
+  # [pigeon] pgx_ulid is not built for v19 yet.
+  ulid_extension=
+elif [[ ${PG_VERSION} -ge 17 ]]; then
   ulid_extension=pgx_ulid
 else
   ulid_extension=ulid
 fi
-echo "Adding pgx_ulid"
-shared_libraries=$(jq -r '.spec.cluster.settings[] | select(.name=="shared_preload_libraries").value' ${CONFIG_FILE})
-sed -i "s|${shared_libraries}|${shared_libraries},${ulid_extension}|" ${CONFIG_FILE}
+if [[ ${PG_VERSION} -ge 19 ]]; then
+  # [pigeon] timescaledb waits for a release that supports PG 19 (X6).
+  sed -i "s|,timescaledb||" ${CONFIG_FILE}
+  # [pigeon] pgaudit's own tests run on v19 and need it preloaded.
+  sed -i "s|,pg_stat_statements|,pg_stat_statements,pgaudit|" ${CONFIG_FILE}
+  # [pigeon] PostgreSQL 19 lets logical decoding load only the output
+  # plugins named in output_plugin_libraries (default "pgoutput,
+  # test_decoding"); wal2json is one the compute ships.
+  jq '.spec.cluster.settings += [{"name": "output_plugin_libraries", "value": "pgoutput, test_decoding, wal2json", "vartype": "string"}]' \
+    "${CONFIG_FILE}" >"${CONFIG_FILE}.new" && mv "${CONFIG_FILE}.new" "${CONFIG_FILE}"
+fi
+if [[ -n ${ulid_extension} ]]; then
+  echo "Adding ${ulid_extension}"
+  shared_libraries=$(jq -r '.spec.cluster.settings[] | select(.name=="shared_preload_libraries").value' ${CONFIG_FILE})
+  sed -i "s|${shared_libraries}|${shared_libraries},${ulid_extension}|" ${CONFIG_FILE}
+fi
 echo "Overwrite tenant id and timeline id in spec file"
 sed -i "s|TENANT_ID|${tenant_id}|" ${CONFIG_FILE}
 sed -i "s|TIMELINE_ID|${timeline_id}|" ${CONFIG_FILE}

@@ -14,7 +14,7 @@
 set -eux -o pipefail
 
 cd "$(dirname "${0}")"
-export COMPOSE_FILE='docker-compose.yml'
+export COMPOSE_FILE=${COMPOSE_FILE:-docker-compose.yml}
 export COMPOSE_PROFILES=test-extensions
 export PARALLEL_COMPUTES=${PARALLEL_COMPUTES:-1}
 READY_MESSAGE="All computes are started"
@@ -52,7 +52,7 @@ function cleanup() {
     docker compose down
 }
 
-for pg_version in ${TEST_VERSION_ONLY-14 15 16 17}; do
+for pg_version in ${TEST_VERSION_ONLY-17 19}; do
     pg_version=${pg_version/v/}
     echo "clean up containers if exist"
     cleanup
@@ -107,7 +107,14 @@ for pg_version in ${TEST_VERSION_ONLY-14 15 16 17}; do
         # Tests listed in the RUN_FIRST variable will be run before others.
         # If parallelization is not used, this environment variable will be ignored.
 
-        docker compose exec -e USE_PGXS=1 -e SKIP=timescaledb-src,rdkit-src,pg_jsonschema-src,kq_imcx-src,wal2json_2_5-src,rag_jina_reranker_v1_tiny_en-src,rag_bge_small_en_v15-src \
+        EXT_SKIP=timescaledb-src,rdkit-src,pg_jsonschema-src,kq_imcx-src,wal2json_2_5-src,rag_jina_reranker_v1_tiny_en-src,rag_bge_small_en_v15-src
+        if [[ ${pg_version} -ge 19 ]]; then
+            # [pigeon] Not in the v19 image: h3 (X5), pg_repack, pg_session_jwt and
+            # pg_tiktoken (X3), pgx_ulid (deferred), and the extensions Neon
+            # deprecated. pg_jsonschema is built for v19 (X4), so its tests run.
+            EXT_SKIP=timescaledb-src,rdkit-src,kq_imcx-src,rag_jina_reranker_v1_tiny_en-src,rag_bge_small_en_v15-src,h3-pg-src,pg_repack-src,pg_session_jwt-src,pg_tiktoken-src,pgx_ulid-src,pg_ivm-src,pgrag-src,plv8-src,online_advisor-src
+        fi
+        docker compose exec -e USE_PGXS=1 -e SKIP="${EXT_SKIP}" \
         -e RUN_FIRST=hll-src,postgis-src,pgtap-src -e PARALLEL_COMPUTES="${PARALLEL_COMPUTES}" \
         neon-test-extensions /run-tests.sh /ext-src | tee testout.txt && EXT_SUCCESS=1 || EXT_SUCCESS=0
         docker compose exec -e SKIP=start-scripts,postgres_fdw,ltree_plpython,jsonb_plpython,jsonb_plperl,hstore_plpython,hstore_plperl,dblink,bool_plperl \
