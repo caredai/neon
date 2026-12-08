@@ -171,7 +171,7 @@ FROM build-deps AS pg-build
 ARG PG_VERSION
 COPY vendor/postgres-${PG_VERSION:?} postgres
 COPY compute/patches/postgres_fdw.patch .
-COPY compute/patches/pg_stat_statements_pg17.patch .
+COPY compute/patches/pg_stat_statements_pg17.patch compute/patches/pg_stat_statements_pg19.patch .
 RUN cd postgres && \
     # Apply patches to some contrib extensions
     # For example, we need to grant EXECUTE on pg_stat_statements_reset() to {privileged_role_name}.
@@ -181,8 +181,8 @@ RUN cd postgres && \
     # whenever we need to pick up a new Postgres version and we want to limit the changes in our Postgres fork,
     # so we do it here.
     case "${PG_VERSION}" in \
-    "v17") \
-    patch -p1 < /pg_stat_statements_pg17.patch; \
+    "v17" | "v19") \
+    patch -p1 < "/pg_stat_statements_pg${PG_VERSION#v}.patch"; \
     ;; \
     *) \
     # To do not forget to migrate patches to the next major version
@@ -255,6 +255,10 @@ RUN case "${PG_VERSION:?}" in \
         export POSTGIS_VERSION=3.5.0 \
         export POSTGIS_CHECKSUM=ca698a22cc2b2b3467ac4e063b43a28413f3004ddd505bdccdd74c56a647f510 \
     ;; \
+    "v19") \
+        export POSTGIS_VERSION=3.7.0 \
+        export POSTGIS_CHECKSUM=832bbf50f2b6f57fab053bc9676b3bfe641e5bf966cdcb28c7926f8d4b3c5e04 \
+    ;; \
     *) \
         echo "unexpected PostgreSQL version" && exit 1 \
     ;; \
@@ -289,21 +293,17 @@ RUN ./autogen.sh && \
     cd extensions/postgis && \
     make clean && \
     make -j $(getconf _NPROCESSORS_ONLN) install && \
-    echo 'trusted = true' >> /usr/local/pgsql/share/extension/postgis.control && \
-    echo 'trusted = true' >> /usr/local/pgsql/share/extension/postgis_raster.control && \
-    echo 'trusted = true' >> /usr/local/pgsql/share/extension/postgis_sfcgal.control && \
-    echo 'trusted = true' >> /usr/local/pgsql/share/extension/postgis_tiger_geocoder.control && \
-    echo 'trusted = true' >> /usr/local/pgsql/share/extension/postgis_topology.control && \
-    echo 'trusted = true' >> /usr/local/pgsql/share/extension/address_standardizer.control && \
-    echo 'trusted = true' >> /usr/local/pgsql/share/extension/address_standardizer_data_us.control && \
+    # PIGEON: PostGIS 3.7 (v19) moved address_standardizer and
+    # postgis_tiger_geocoder to their own repositories, so only touch the
+    # control files this build installed
     mkdir -p /extensions/postgis && \
-    cp /usr/local/pgsql/share/extension/postgis.control /extensions/postgis && \
-    cp /usr/local/pgsql/share/extension/postgis_raster.control /extensions/postgis && \
-    cp /usr/local/pgsql/share/extension/postgis_sfcgal.control /extensions/postgis && \
-    cp /usr/local/pgsql/share/extension/postgis_tiger_geocoder.control /extensions/postgis && \
-    cp /usr/local/pgsql/share/extension/postgis_topology.control /extensions/postgis && \
-    cp /usr/local/pgsql/share/extension/address_standardizer.control /extensions/postgis && \
-    cp /usr/local/pgsql/share/extension/address_standardizer_data_us.control /extensions/postgis
+    for ext in postgis postgis_raster postgis_sfcgal postgis_tiger_geocoder postgis_topology \
+               address_standardizer address_standardizer_data_us; do \
+        control=/usr/local/pgsql/share/extension/${ext}.control; \
+        if [ -f "${control}" ]; then \
+            echo 'trusted = true' >> "${control}" && cp "${control}" /extensions/postgis; \
+        fi; \
+    done
 
 #########################################################################################
 #
@@ -326,6 +326,10 @@ RUN case "${PG_VERSION:?}" in \
     "v17") \
         export PGROUTING_VERSION=3.6.2 \
         export PGROUTING_CHECKSUM=f4a1ed79d6f714e52548eca3bb8e5593c6745f1bde92eb5fb858efd8984dffa2 \
+    ;; \
+    "v19") \
+        export PGROUTING_VERSION=4.0.2 \
+        export PGROUTING_CHECKSUM=2faf31b178db969637c1f392ba3ba18fba8d5aed15bdc73fbb4a53a72c5d0f71 \
     ;; \
     *) \
         echo "unexpected PostgreSQL version" && exit 1 \
@@ -467,8 +471,19 @@ ARG PG_VERSION
 # not version-specific
 # last release 7.9 - Sep 15, 2024
 WORKDIR /ext-src
-RUN wget https://github.com/df7cb/postgresql-unit/archive/refs/tags/7.9.tar.gz -O postgresql-unit.tar.gz && \
-    echo "e46de6245dcc8b2c2ecf29873dbd43b2b346773f31dd5ce4b8315895a052b456 postgresql-unit.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export UNIT_VERSION=7.9 UNIT_CHECKSUM=e46de6245dcc8b2c2ecf29873dbd43b2b346773f31dd5ce4b8315895a052b456 \
+    ;; \
+    "v19") \
+        export UNIT_VERSION=7.11 UNIT_CHECKSUM=12230b29f304d7166d2029daee5edc32043c689b5b9c9ed7534e2e65b4bee54b \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget https://github.com/df7cb/postgresql-unit/archive/refs/tags/${UNIT_VERSION}.tar.gz -O postgresql-unit.tar.gz && \
+    echo "${UNIT_CHECKSUM} postgresql-unit.tar.gz" | sha256sum --check && \
     mkdir postgresql-unit-src && cd postgresql-unit-src && tar xzf ../postgresql-unit.tar.gz --strip-components=1 -C .
 
 FROM pg-build AS postgresql-unit-build
@@ -493,7 +508,7 @@ FROM build-deps AS pgvector-src
 ARG PG_VERSION
 
 WORKDIR /ext-src
-COPY compute/patches/pgvector.patch .
+COPY compute/patches/pgvector.patch compute/patches/pgvector_v0.8.7.patch .
 
 # By default, pgvector Makefile uses `-march=native`. We don't want that,
 # because we build the images on different machines than where we run them.
@@ -501,12 +516,28 @@ COPY compute/patches/pgvector.patch .
 #
 # vector >0.7.4 supports v17
 # last release v0.8.0 - Oct 30, 2024
-RUN wget https://github.com/pgvector/pgvector/archive/refs/tags/v0.8.0.tar.gz -O pgvector.tar.gz && \
-    echo "867a2c328d4928a5a9d6f052cd3bc78c7d60228a9b914ad32aa3db88e9de27b0 pgvector.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export PGVECTOR_VERSION=0.8.0 PGVECTOR_CHECKSUM=867a2c328d4928a5a9d6f052cd3bc78c7d60228a9b914ad32aa3db88e9de27b0 \
+    ;; \
+    "v19") \
+        export PGVECTOR_VERSION=0.8.7 PGVECTOR_CHECKSUM=cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85 \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget https://github.com/pgvector/pgvector/archive/refs/tags/v${PGVECTOR_VERSION}.tar.gz -O pgvector.tar.gz && \
+    echo "${PGVECTOR_CHECKSUM} pgvector.tar.gz" | sha256sum --check && \
     mkdir pgvector-src && cd pgvector-src && tar xzf ../pgvector.tar.gz --strip-components=1 -C . && \
-    wget https://github.com/pgvector/pgvector/raw/refs/tags/v0.7.4/sql/vector.sql -O ./sql/vector--0.7.4.sql && \
-    echo "10218d05dc02299562252a9484775178b14a1d8edb92a2d1672ef488530f7778 ./sql/vector--0.7.4.sql" | sha256sum --check && \
-    patch -p1 < /ext-src/pgvector.patch
+    if [ "${PG_VERSION}" = "v17" ]; then \
+        wget https://github.com/pgvector/pgvector/raw/refs/tags/v0.7.4/sql/vector.sql -O ./sql/vector--0.7.4.sql && \
+        echo "10218d05dc02299562252a9484775178b14a1d8edb92a2d1672ef488530f7778 ./sql/vector--0.7.4.sql" | sha256sum --check && \
+        patch -p1 < /ext-src/pgvector.patch; \
+    else \
+        # PIGEON: v19 has no installs of the old 0.7.4 SQL to keep working
+        patch -p1 < "/ext-src/pgvector_v${PGVECTOR_VERSION}.patch"; \
+    fi
 
 FROM pg-build AS pgvector-build
 COPY --from=pgvector-src /ext-src/ /ext-src/
@@ -549,8 +580,19 @@ ARG PG_VERSION
 # HypoPG 1.4.1 supports v17
 # last release 1.4.1 - Apr 28, 2024
 WORKDIR /ext-src
-RUN wget https://github.com/HypoPG/hypopg/archive/refs/tags/1.4.1.tar.gz -O hypopg.tar.gz && \
-    echo "9afe6357fd389d8d33fad81703038ce520b09275ec00153c6c89282bcdedd6bc hypopg.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export HYPOPG_VERSION=1.4.1 HYPOPG_CHECKSUM=9afe6357fd389d8d33fad81703038ce520b09275ec00153c6c89282bcdedd6bc \
+    ;; \
+    "v19") \
+        export HYPOPG_VERSION=1.4.6 HYPOPG_CHECKSUM=29501c5815c6adfd6f63a08c00ecb61ae04d9355053e72b51b1acae5a9513a3e \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget https://github.com/HypoPG/hypopg/archive/refs/tags/${HYPOPG_VERSION}.tar.gz -O hypopg.tar.gz && \
+    echo "${HYPOPG_CHECKSUM} hypopg.tar.gz" | sha256sum --check && \
     mkdir hypopg-src && cd hypopg-src && tar xzf ../hypopg.tar.gz --strip-components=1 -C .
 
 FROM pg-build AS hypopg-build
@@ -630,8 +672,20 @@ COPY compute/patches/rum.patch .
 # supports v17 since https://github.com/postgrespro/rum/commit/cb1edffc57736cd2a4455f8d0feab0d69928da25
 # doesn't use releases since 1.3.13 - Sep 19, 2022
 # use latest commit from the master branch
-RUN wget https://github.com/postgrespro/rum/archive/cb1edffc57736cd2a4455f8d0feab0d69928da25.tar.gz -O rum.tar.gz && \
-    echo "65e0a752e99f4c3226400c9b899f997049e93503db8bf5c8072efa136d32fd83 rum.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export RUM_VERSION=cb1edffc57736cd2a4455f8d0feab0d69928da25 RUM_CHECKSUM=65e0a752e99f4c3226400c9b899f997049e93503db8bf5c8072efa136d32fd83 \
+    ;; \
+    "v19") \
+        # PIGEON: 1.3.15 predates the PG 19 port (Pointer, Item, PageAddItemExtended); pin master 2026-11-18
+        export RUM_VERSION=c341a57a188fc2d6a6c44c55fc03fd0f3e43373b RUM_CHECKSUM=4d7106be79c76701641cd9d4d33dac0699f699c346620a4439b93b53ca110535 \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget https://github.com/postgrespro/rum/archive/${RUM_VERSION}.tar.gz -O rum.tar.gz && \
+    echo "${RUM_CHECKSUM} rum.tar.gz" | sha256sum --check && \
     mkdir rum-src && cd rum-src && tar xzf ../rum.tar.gz --strip-components=1 -C . && \
     patch -p1 < /ext-src/rum.patch
 
@@ -654,8 +708,19 @@ ARG PG_VERSION
 # pgtap 1.3.3 supports v17
 # last release v1.3.3 - Apr 8, 2024
 WORKDIR /ext-src
-RUN wget https://github.com/theory/pgtap/archive/refs/tags/v1.3.3.tar.gz -O pgtap.tar.gz && \
-    echo "325ea79d0d2515bce96bce43f6823dcd3effbd6c54cb2a4d6c2384fffa3a14c7 pgtap.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export PGTAP_VERSION=1.3.3 PGTAP_CHECKSUM=325ea79d0d2515bce96bce43f6823dcd3effbd6c54cb2a4d6c2384fffa3a14c7 \
+    ;; \
+    "v19") \
+        export PGTAP_VERSION=1.3.4 PGTAP_CHECKSUM=d2c951afb296a001d21785611a8e966e3f8fa3f5bfbd929396a5130c0152f314 \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget https://github.com/theory/pgtap/archive/refs/tags/v${PGTAP_VERSION}.tar.gz -O pgtap.tar.gz && \
+    echo "${PGTAP_CHECKSUM} pgtap.tar.gz" | sha256sum --check && \
     mkdir pgtap-src && cd pgtap-src && tar xzf ../pgtap.tar.gz --strip-components=1 -C .
 
 FROM pg-build AS pgtap-build
@@ -677,8 +742,19 @@ ARG PG_VERSION
 # not version-specific
 # last release v2.4.2 - Jul 29, 2023
 WORKDIR /ext-src
-RUN wget https://github.com/RhodiumToad/ip4r/archive/refs/tags/2.4.2.tar.gz -O ip4r.tar.gz && \
-    echo "0f7b1f159974f49a47842a8ab6751aecca1ed1142b6d5e38d81b064b2ead1b4b ip4r.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export IP4R_VERSION=2.4.2 IP4R_CHECKSUM=0f7b1f159974f49a47842a8ab6751aecca1ed1142b6d5e38d81b064b2ead1b4b \
+    ;; \
+    "v19") \
+        export IP4R_VERSION=2.4.3 IP4R_CHECKSUM=b49157a38b520c919a327637bfa6478b9985d9ec7c78b47c68595ba0271371a1 \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget https://github.com/RhodiumToad/ip4r/archive/refs/tags/${IP4R_VERSION}.tar.gz -O ip4r.tar.gz && \
+    echo "${IP4R_CHECKSUM} ip4r.tar.gz" | sha256sum --check && \
     mkdir ip4r-src && cd ip4r-src && tar xzf ../ip4r.tar.gz --strip-components=1 -C .
 
 FROM pg-build AS ip4r-build
@@ -700,8 +776,19 @@ ARG PG_VERSION
 # not version-specific
 # last release v1.2.10  - Jul 5, 2023
 WORKDIR /ext-src
-RUN wget https://github.com/dimitri/prefix/archive/refs/tags/v1.2.10.tar.gz -O prefix.tar.gz && \
-    echo "4342f251432a5f6fb05b8597139d3ccde8dcf87e8ca1498e7ee931ca057a8575 prefix.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export PREFIX_VERSION=1.2.10 PREFIX_CHECKSUM=4342f251432a5f6fb05b8597139d3ccde8dcf87e8ca1498e7ee931ca057a8575 \
+    ;; \
+    "v19") \
+        export PREFIX_VERSION=1.2.11 PREFIX_CHECKSUM=3ed7588cfb2f1c7a29b6a682a4bc4fc3d7a4b4c8dbacae04f4b4aea01fc5eed9 \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget https://github.com/dimitri/prefix/archive/refs/tags/v${PREFIX_VERSION}.tar.gz -O prefix.tar.gz && \
+    echo "${PREFIX_CHECKSUM} prefix.tar.gz" | sha256sum --check && \
     mkdir prefix-src && cd prefix-src && tar xzf ../prefix.tar.gz --strip-components=1 -C .
 
 FROM pg-build AS prefix-build
@@ -723,8 +810,19 @@ ARG PG_VERSION
 # not version-specific
 # last release v2.18 - Aug 29, 2023
 WORKDIR /ext-src
-RUN wget https://github.com/citusdata/postgresql-hll/archive/refs/tags/v2.18.tar.gz -O hll.tar.gz && \
-    echo "e2f55a6f4c4ab95ee4f1b4a2b73280258c5136b161fe9d059559556079694f0e hll.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export HLL_VERSION=2.18 HLL_CHECKSUM=e2f55a6f4c4ab95ee4f1b4a2b73280258c5136b161fe9d059559556079694f0e \
+    ;; \
+    "v19") \
+        export HLL_VERSION=2.21 HLL_CHECKSUM=808de7603e6f954690b7f1a4514f264ce0557f8c4bb9a0e8c0ba0249df4098ce \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget https://github.com/citusdata/postgresql-hll/archive/refs/tags/v${HLL_VERSION}.tar.gz -O hll.tar.gz && \
+    echo "${HLL_CHECKSUM} hll.tar.gz" | sha256sum --check && \
     mkdir hll-src && cd hll-src && tar xzf ../hll.tar.gz --strip-components=1 -C .
 
 FROM pg-build AS hll-build
@@ -746,8 +844,19 @@ ARG PG_VERSION
 # plpgsql_check v2.7.11 supports v17
 # last release v2.7.11 - Sep 16, 2024
 WORKDIR /ext-src
-RUN wget https://github.com/okbob/plpgsql_check/archive/refs/tags/v2.7.11.tar.gz -O plpgsql_check.tar.gz && \
-    echo "208933f8dbe8e0d2628eb3851e9f52e6892b8e280c63700c0f1ce7883625d172 plpgsql_check.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export PLPGSQL_CHECK_VERSION=2.7.11 PLPGSQL_CHECK_CHECKSUM=208933f8dbe8e0d2628eb3851e9f52e6892b8e280c63700c0f1ce7883625d172 \
+    ;; \
+    "v19") \
+        export PLPGSQL_CHECK_VERSION=2.12.0 PLPGSQL_CHECK_CHECKSUM=9f70e628b550d1633890d29a50fc8468c48edbc1eda90b853f99a218399f2adb \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget https://github.com/okbob/plpgsql_check/archive/refs/tags/v${PLPGSQL_CHECK_VERSION}.tar.gz -O plpgsql_check.tar.gz && \
+    echo "${PLPGSQL_CHECK_CHECKSUM} plpgsql_check.tar.gz" | sha256sum --check && \
     mkdir plpgsql_check-src && cd plpgsql_check-src && tar xzf ../plpgsql_check.tar.gz --strip-components=1 -C .
 
 FROM pg-build AS plpgsql_check-build
@@ -802,6 +911,10 @@ RUN case "${PG_VERSION:?}" in \
         export PG_HINT_PLAN_VERSION=17_1_7_0 \
         export PG_HINT_PLAN_CHECKSUM=06dd306328c67a4248f48403c50444f30959fb61ebe963248dbc2afb396fe600 \
         ;; \
+      "v19") \
+        export PG_HINT_PLAN_VERSION=19_1_9_0 \
+        export PG_HINT_PLAN_CHECKSUM=dec53df4a4a1119adcacdbb324859639c7105ee93dca7b499b3b1c6669386383 \
+        ;; \
       *) \
         echo "Export the valid PG_HINT_PLAN_VERSION variable" && exit 1 \
         ;; \
@@ -832,8 +945,19 @@ ARG PG_VERSION
 # We set it in shared_preload_libraries and computes will fail to start if library is not found.
 WORKDIR /ext-src
 COPY compute/patches/pg_cron.patch .
-RUN wget https://github.com/citusdata/pg_cron/archive/refs/tags/v1.6.4.tar.gz -O pg_cron.tar.gz && \
-    echo "52d1850ee7beb85a4cb7185731ef4e5a90d1de216709d8988324b0d02e76af61 pg_cron.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export PG_CRON_VERSION=1.6.4 PG_CRON_CHECKSUM=52d1850ee7beb85a4cb7185731ef4e5a90d1de216709d8988324b0d02e76af61 \
+    ;; \
+    "v19") \
+        export PG_CRON_VERSION=1.6.8 PG_CRON_CHECKSUM=c19ab9bb35406c60fb51ecda993737c083850abe424acb6c1030439d00a1f8e4 \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget https://github.com/citusdata/pg_cron/archive/refs/tags/v${PG_CRON_VERSION}.tar.gz -O pg_cron.tar.gz && \
+    echo "${PG_CRON_CHECKSUM} pg_cron.tar.gz" | sha256sum --check && \
     mkdir pg_cron-src && cd pg_cron-src && tar xzf ../pg_cron.tar.gz --strip-components=1 -C . && \
     patch < /ext-src/pg_cron.patch
 
@@ -866,23 +990,37 @@ RUN case "${PG_VERSION:?}" in \
         export RDKIT_VERSION=Release_2024_09_1 \
         export RDKIT_CHECKSUM=034c00d6e9de323506834da03400761ed8c3721095114369d06805409747a60f \
     ;; \
+    "v19") \
+        export RDKIT_VERSION=Release_2026_09_3 \
+        export RDKIT_CHECKSUM=3c7c113ccd3e9196f7914d895839e23a3c937da1228b9e0c1c4b50558fe17d75 \
+    ;; \
     *) \
         echo "unexpected PostgreSQL version" && exit 1 \
     ;; \
     esac && \
     wget https://github.com/rdkit/rdkit/archive/refs/tags/${RDKIT_VERSION}.tar.gz -O rdkit.tar.gz && \
     echo "${RDKIT_CHECKSUM} rdkit.tar.gz" | sha256sum --check && \
-    mkdir rdkit-src && cd rdkit-src && tar xzf ../rdkit.tar.gz --strip-components=1 -C .
+    mkdir rdkit-src && cd rdkit-src && tar xzf ../rdkit.tar.gz --strip-components=1 -C . && \
+    # PIGEON: PG 19 headers need C11 (StaticAssertDecl), but rdkit (release
+    # and master, 2026-12-08) builds all C sources as C99
+    sed -i 's/set(CMAKE_C_STANDARD 99)/set(CMAKE_C_STANDARD 11)/' CMakeLists.txt
 
 FROM pg-build AS rdkit-build
+ARG PG_VERSION
+# PIGEON: rdkit needs Boost >= 1.81 since Release_2025_09; bookworm ships
+# 1.81 next to its default 1.74. The runtime image installs the matching libs.
 RUN apt update && \
+    case "${PG_VERSION:?}" in \
+    "v17") \
+        BOOST_DEVS="libboost-iostreams1.74-dev libboost-regex1.74-dev libboost-serialization1.74-dev libboost-system1.74-dev libboost-all-dev" \
+    ;; \
+    *) \
+        BOOST_DEVS="libboost1.81-dev libboost-iostreams1.81-dev libboost-regex1.81-dev libboost-serialization1.81-dev libboost-system1.81-dev" \
+    ;; \
+    esac && \
     apt install --no-install-recommends --no-install-suggests -y \
-        libboost-iostreams1.74-dev \
-        libboost-regex1.74-dev \
-        libboost-serialization1.74-dev \
-        libboost-system1.74-dev \
         libeigen3-dev \
-        libboost-all-dev \
+        $BOOST_DEVS \
     && apt clean && rm -rf /var/lib/apt/lists/*
 
 COPY --from=rdkit-src /ext-src/ /ext-src/
@@ -900,6 +1038,7 @@ RUN cmake \
         -D RDK_BUILD_PYTHON_WRAPPERS=OFF \
         -D RDK_BUILD_DESCRIPTORS3D=OFF \
         -D RDK_BUILD_FREESASA_SUPPORT=OFF \
+        -D RDK_BUILD_CHEMDRAW_SUPPORT=OFF \
         -D RDK_BUILD_COORDGEN_SUPPORT=ON \
         -D RDK_BUILD_MOLINTERCHANGE_SUPPORT=OFF \
         -D RDK_BUILD_YAEHMOP_SUPPORT=OFF \
@@ -935,8 +1074,19 @@ ARG PG_VERSION
 # not version-specific
 # last release v1.6.0 - Oct 9, 2024
 WORKDIR /ext-src
-RUN wget https://github.com/fboulnois/pg_uuidv7/archive/refs/tags/v1.6.0.tar.gz -O pg_uuidv7.tar.gz && \
-    echo "0fa6c710929d003f6ce276a7de7a864e9d1667b2d78be3dc2c07f2409eb55867 pg_uuidv7.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export PG_UUIDV7_VERSION=1.6.0 PG_UUIDV7_CHECKSUM=0fa6c710929d003f6ce276a7de7a864e9d1667b2d78be3dc2c07f2409eb55867 \
+    ;; \
+    "v19") \
+        export PG_UUIDV7_VERSION=1.8.0 PG_UUIDV7_CHECKSUM=27e16672a9c57f764182f3a034f42827c7187a72df0f86744b9992b026804ea5 \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget https://github.com/fboulnois/pg_uuidv7/archive/refs/tags/v${PG_UUIDV7_VERSION}.tar.gz -O pg_uuidv7.tar.gz && \
+    echo "${PG_UUIDV7_CHECKSUM} pg_uuidv7.tar.gz" | sha256sum --check && \
     mkdir pg_uuidv7-src && cd pg_uuidv7-src && tar xzf ../pg_uuidv7.tar.gz --strip-components=1 -C .
 
 FROM pg-build AS pg_uuidv7-build
@@ -958,8 +1108,19 @@ ARG PG_VERSION
 # not version-specific
 # last release v0.5.4 - Jun 28, 2022
 WORKDIR /ext-src
-RUN wget https://github.com/ChenHuajun/pg_roaringbitmap/archive/refs/tags/v0.5.4.tar.gz -O pg_roaringbitmap.tar.gz && \
-    echo "b75201efcb1c2d1b014ec4ae6a22769cc7a224e6e406a587f5784a37b6b5a2aa pg_roaringbitmap.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export ROARINGBITMAP_VERSION=0.5.4 ROARINGBITMAP_CHECKSUM=b75201efcb1c2d1b014ec4ae6a22769cc7a224e6e406a587f5784a37b6b5a2aa \
+    ;; \
+    "v19") \
+        export ROARINGBITMAP_VERSION=1.3.0 ROARINGBITMAP_CHECKSUM=deacb72b1db57823b167ea828e8cea0beb5cec0aeb1205523d7aac47f7f9cf83 \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget https://github.com/ChenHuajun/pg_roaringbitmap/archive/refs/tags/v${ROARINGBITMAP_VERSION}.tar.gz -O pg_roaringbitmap.tar.gz && \
+    echo "${ROARINGBITMAP_CHECKSUM} pg_roaringbitmap.tar.gz" | sha256sum --check && \
     mkdir pg_roaringbitmap-src && cd pg_roaringbitmap-src && tar xzf ../pg_roaringbitmap.tar.gz --strip-components=1 -C .
 
 FROM pg-build AS pg_roaringbitmap-build
@@ -988,6 +1149,10 @@ RUN case "${PG_VERSION:?}" in \
     "v17") \
         export SEMVER_VERSION=0.40.0 \
         export SEMVER_CHECKSUM=3e50bcc29a0e2e481e7b6d2bc937cadc5f5869f55d983b5a1aafeb49f5425cfc \
+    ;; \
+    "v19") \
+        export SEMVER_VERSION=0.43.0 \
+        export SEMVER_CHECKSUM=0a834aa65fc3e2d9270c85940260e2ce3a30da1e67c6bcc4060862f51f490f72 \
     ;; \
     *) \
         echo "unexpected PostgreSQL version" && exit 1 \
@@ -1095,6 +1260,32 @@ USER root
 
 #########################################################################################
 #
+# Layer "rust extensions pgrx20"
+#
+# PIGEON: the PG 19 ports of pg_graphql and pg_jsonschema use pgrx 0.20, and
+# cargo-pgrx 0.20.1 needs rustc >= 1.99.1. Pin the toolchain so the image does
+# not follow whatever "stable" is on the day of the build.
+#
+#########################################################################################
+FROM pg-build-with-cargo AS rust-extensions-build-pgrx20
+ARG PG_VERSION
+ENV RUSTUP_TOOLCHAIN=1.100.1
+
+# pgrx 0.20 also runs the clang executable that matches libclang (14 on bookworm)
+USER root
+RUN apt-get update && \
+    apt-get install --no-install-recommends --no-install-suggests -y clang-14 && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+USER nonroot
+
+RUN rustup toolchain install --profile minimal "${RUSTUP_TOOLCHAIN}" && \
+    cargo install --locked --version 0.20.1 cargo-pgrx && \
+    /bin/bash -c 'cargo pgrx init --pg${PG_VERSION:1}=/usr/local/pgsql/bin/pg_config'
+
+USER root
+
+#########################################################################################
+#
 # Layers "pg-onnx-build" and "pgrag-build"
 # Compile "pgrag" extensions
 #
@@ -1163,12 +1354,33 @@ RUN cd exts/rag_jina_reranker_v1_tiny_en && \
 FROM build-deps AS pg_jsonschema-src
 ARG PG_VERSION
 # last release v0.3.3 - Oct 16, 2024
+# PIGEON: v19 uses caredai/pg_jsonschema v0.3.4-caredai.1 (v0.3.4 + upstream
+# cd51714 + PR #111, pgrx 0.20.1, "unsafe-postgres" enabled in Cargo.toml)
 WORKDIR /ext-src
-RUN wget https://github.com/supabase/pg_jsonschema/archive/refs/tags/v0.3.3.tar.gz -O pg_jsonschema.tar.gz && \
-    echo "40c2cffab4187e0233cb8c3bde013be92218c282f95f4469c5282f6b30d64eac pg_jsonschema.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export PG_JSONSCHEMA_URL=https://github.com/supabase/pg_jsonschema/archive/refs/tags/v0.3.3.tar.gz \
+               PG_JSONSCHEMA_CHECKSUM=40c2cffab4187e0233cb8c3bde013be92218c282f95f4469c5282f6b30d64eac \
+    ;; \
+    "v19") \
+        export PG_JSONSCHEMA_URL=https://github.com/caredai/pg_jsonschema/archive/refs/tags/v0.3.4-caredai.1.tar.gz \
+               PG_JSONSCHEMA_CHECKSUM=7c56a8cfb8cb3dd0e0a28c2f5239a3977bf3e45533d6f6fc4b8211a3865c9344 \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget "${PG_JSONSCHEMA_URL}" -O pg_jsonschema.tar.gz && \
+    echo "${PG_JSONSCHEMA_CHECKSUM} pg_jsonschema.tar.gz" | sha256sum --check && \
     mkdir pg_jsonschema-src && cd pg_jsonschema-src && tar xzf ../pg_jsonschema.tar.gz --strip-components=1 -C .
 
-FROM rust-extensions-build-pgrx12 AS pg_jsonschema-build
+FROM rust-extensions-build-pgrx20 AS pg_jsonschema-build-v19
+COPY --from=pg_jsonschema-src /ext-src/ /ext-src/
+WORKDIR /ext-src/pg_jsonschema-src
+RUN cargo pgrx install --release --no-default-features --features pg19 && \
+    echo "trusted = true" >> /usr/local/pgsql/share/extension/pg_jsonschema.control
+
+FROM rust-extensions-build-pgrx12 AS pg_jsonschema-build-v17
 COPY --from=pg_jsonschema-src /ext-src/ /ext-src/
 WORKDIR /ext-src/pg_jsonschema-src
 RUN \
@@ -1181,6 +1393,8 @@ RUN \
     sed -i 's/pgrx-tests = "0.12.6"/pgrx-tests = "0.12.9"/g' Cargo.toml && \
     cargo pgrx install --release && \
     echo "trusted = true" >> /usr/local/pgsql/share/extension/pg_jsonschema.control
+
+FROM pg_jsonschema-build-${PG_VERSION} AS pg_jsonschema-build
 
 #########################################################################################
 #
@@ -1195,21 +1409,45 @@ ARG PG_VERSION
 # last release v1.5.9 - Oct 16, 2024
 WORKDIR /ext-src
 COPY compute/patches/pg_graphql.patch .
-RUN wget https://github.com/supabase/pg_graphql/archive/refs/tags/v1.5.9.tar.gz -O pg_graphql.tar.gz && \
-    echo "cf768385a41278be1333472204fc0328118644ae443182cf52f7b9b23277e497 pg_graphql.tar.gz" | sha256sum --check && \
-    mkdir pg_graphql-src && cd pg_graphql-src && tar xzf ../pg_graphql.tar.gz --strip-components=1 -C . && \
-    sed -i 's/pgrx = "=0.12.6"/pgrx = { version = "0.12.9", features = [ "unsafe-postgres" ] }/g' Cargo.toml && \
-    sed -i 's/pgrx-tests = "=0.12.6"/pgrx-tests = "=0.12.9"/g' Cargo.toml && \
+# PIGEON: v19 uses caredai/pg_graphql v1.6.3-caredai.1 (v1.6.3 + PR #667,
+# pgrx 0.20.1, "unsafe-postgres" enabled in Cargo.toml); pg_graphql.patch
+# applies to it unchanged
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        wget https://github.com/supabase/pg_graphql/archive/refs/tags/v1.5.9.tar.gz -O pg_graphql.tar.gz && \
+        echo "cf768385a41278be1333472204fc0328118644ae443182cf52f7b9b23277e497 pg_graphql.tar.gz" | sha256sum --check && \
+        mkdir pg_graphql-src && cd pg_graphql-src && tar xzf ../pg_graphql.tar.gz --strip-components=1 -C . && \
+        sed -i 's/pgrx = "=0.12.6"/pgrx = { version = "0.12.9", features = [ "unsafe-postgres" ] }/g' Cargo.toml && \
+        sed -i 's/pgrx-tests = "=0.12.6"/pgrx-tests = "=0.12.9"/g' Cargo.toml \
+    ;; \
+    "v19") \
+        wget https://github.com/caredai/pg_graphql/archive/refs/tags/v1.6.3-caredai.1.tar.gz -O pg_graphql.tar.gz && \
+        echo "60fb005dd09bf3d9e19c2faa5d248bdd8e5f6c23774a63e58662723a760f7d7d pg_graphql.tar.gz" | sha256sum --check && \
+        mkdir pg_graphql-src && cd pg_graphql-src && tar xzf ../pg_graphql.tar.gz --strip-components=1 -C . \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
     patch -p1 < /ext-src/pg_graphql.patch
 
 
-FROM rust-extensions-build-pgrx12 AS pg_graphql-build
+FROM rust-extensions-build-pgrx12 AS pg_graphql-build-v17
 COPY --from=pg_graphql-src /ext-src/ /ext-src/
 WORKDIR /ext-src/pg_graphql-src
 RUN cargo pgrx install --release && \
     # it's needed to enable extension because it uses untrusted C language
     sed -i 's/superuser = false/superuser = true/g' /usr/local/pgsql/share/extension/pg_graphql.control && \
     echo "trusted = true" >> /usr/local/pgsql/share/extension/pg_graphql.control
+
+FROM rust-extensions-build-pgrx20 AS pg_graphql-build-v19
+COPY --from=pg_graphql-src /ext-src/ /ext-src/
+WORKDIR /ext-src/pg_graphql-src
+RUN cargo pgrx install --release --no-default-features --features pg19 && \
+    sed -i 's/superuser = false/superuser = true/g' /usr/local/pgsql/share/extension/pg_graphql.control && \
+    echo "trusted = true" >> /usr/local/pgsql/share/extension/pg_graphql.control
+
+FROM pg_graphql-build-${PG_VERSION} AS pg_graphql-build
 
 #########################################################################################
 #
@@ -1344,8 +1582,19 @@ ARG PG_VERSION
 # wal2json wal2json_2_6 supports v17
 # last release wal2json_2_6 - Apr 25, 2024
 WORKDIR /ext-src
-RUN wget https://github.com/eulerto/wal2json/archive/refs/tags/wal2json_2_6.tar.gz -O wal2json.tar.gz && \
-    echo "18b4bdec28c74a8fc98a11c72de38378a760327ef8e5e42e975b0029eb96ba0d wal2json.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export WAL2JSON_VERSION=2_6 WAL2JSON_CHECKSUM=18b4bdec28c74a8fc98a11c72de38378a760327ef8e5e42e975b0029eb96ba0d \
+    ;; \
+    "v19") \
+        export WAL2JSON_VERSION=2_7 WAL2JSON_CHECKSUM=e6c12d02dc32e4d610dce33ee52ea85a54e12a563e79c4844508b6c061ff07a1 \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget https://github.com/eulerto/wal2json/archive/refs/tags/wal2json_${WAL2JSON_VERSION}.tar.gz -O wal2json.tar.gz && \
+    echo "${WAL2JSON_CHECKSUM} wal2json.tar.gz" | sha256sum --check && \
     mkdir wal2json-src && cd wal2json-src && tar xzf ../wal2json.tar.gz --strip-components=1 -C .
 
 FROM pg-build AS wal2json-build
@@ -1389,8 +1638,19 @@ ARG PG_VERSION
 # should support v17 https://github.com/pgpartman/pg_partman/discussions/693
 # last release 5.1.0  Apr 2, 2024
 WORKDIR /ext-src
-RUN wget https://github.com/pgpartman/pg_partman/archive/refs/tags/v5.1.0.tar.gz -O pg_partman.tar.gz && \
-    echo "3e3a27d7ff827295d5c55ef72f07a49062d6204b3cb0b9a048645d6db9f3cb9f pg_partman.tar.gz" | sha256sum --check && \
+RUN case "${PG_VERSION:?}" in \
+    "v17") \
+        export PG_PARTMAN_VERSION=5.1.0 PG_PARTMAN_CHECKSUM=3e3a27d7ff827295d5c55ef72f07a49062d6204b3cb0b9a048645d6db9f3cb9f \
+    ;; \
+    "v19") \
+        export PG_PARTMAN_VERSION=5.5.1 PG_PARTMAN_CHECKSUM=03671eb27a0dc0056a3eacf1435c0e2651dfb4d32d235fb3075e066106f68a9b \
+    ;; \
+    *) \
+        echo "unexpected PostgreSQL version" && exit 1 \
+    ;; \
+    esac && \
+    wget https://github.com/pgpartman/pg_partman/archive/refs/tags/v${PG_PARTMAN_VERSION}.tar.gz -O pg_partman.tar.gz && \
+    echo "${PG_PARTMAN_CHECKSUM} pg_partman.tar.gz" | sha256sum --check && \
     mkdir pg_partman-src && cd pg_partman-src && tar xzf ../pg_partman.tar.gz --strip-components=1 -C .
 
 FROM pg-build AS pg_partman-build
@@ -1483,11 +1743,16 @@ RUN make -j $(getconf _NPROCESSORS_ONLN) && \
 FROM build-deps AS pgaudit-src
 ARG PG_VERSION
 WORKDIR /ext-src
-COPY "compute/patches/pgaudit-parallel_workers-${PG_VERSION}.patch" .
+COPY compute/patches/pgaudit-parallel_workers-*.patch .
+# PIGEON: pgaudit 19.0 already skips parallel workers upstream, so v19 has no patch
 RUN case "${PG_VERSION}" in \
     "v17") \
     export PGAUDIT_VERSION=17.1 \
     export PGAUDIT_CHECKSUM=9c5f37504d393486cc75d2ced83f75f5899be64fa85f689d6babb833b4361e6c \
+    ;; \
+    "v19") \
+    export PGAUDIT_VERSION=19.0 \
+    export PGAUDIT_CHECKSUM=92a54b2c0b62d60f6dfc91fa5e99ca5b74dac327d5e4fee4b100624e9caff9bd \
     ;; \
     *) \
     echo "pgaudit is not supported on this PostgreSQL version" && exit 1;; \
@@ -1495,7 +1760,9 @@ RUN case "${PG_VERSION}" in \
     wget https://github.com/pgaudit/pgaudit/archive/refs/tags/${PGAUDIT_VERSION}.tar.gz -O pgaudit.tar.gz && \
     echo "${PGAUDIT_CHECKSUM} pgaudit.tar.gz" | sha256sum --check && \
     mkdir pgaudit-src && cd pgaudit-src && tar xzf ../pgaudit.tar.gz --strip-components=1 -C . && \
-    patch -p1 < "/ext-src/pgaudit-parallel_workers-${PG_VERSION}.patch"
+    if [ -f "/ext-src/pgaudit-parallel_workers-${PG_VERSION}.patch" ]; then \
+        patch -p1 < "/ext-src/pgaudit-parallel_workers-${PG_VERSION}.patch"; \
+    fi
 
 FROM pg-build AS pgaudit-build
 COPY --from=pgaudit-src /ext-src/ /ext-src/
@@ -1516,6 +1783,10 @@ RUN case "${PG_VERSION}" in \
     "v17") \
     export PGAUDITLOGTOFILE_VERSION=v1.6.4 \
     export PGAUDITLOGTOFILE_CHECKSUM=ef801eb09c26aaa935c0dabd92c81eb9ebe338930daa9674d420a280c6bc2d70 \
+    ;; \
+    "v19") \
+    export PGAUDITLOGTOFILE_VERSION=v1.8.7 \
+    export PGAUDITLOGTOFILE_CHECKSUM=24beae1bb174c43c786fbe8e33d5d993841ba689d135afd3529448b064f9ca27 \
     ;; \
     *) \
     echo "pgauditlogtofile is not supported on this PostgreSQL version" && exit 1;; \
@@ -1553,6 +1824,9 @@ FROM build-deps AS extensions-none
 
 RUN mkdir /usr/local/pgsql
 
+FROM extensions-none AS extensions-none-v17
+FROM extensions-none AS extensions-none-v19
+
 #########################################################################################
 #
 # Layer "extensions-minimal"
@@ -1561,10 +1835,18 @@ RUN mkdir /usr/local/pgsql
 # shared_preload_libraries by default.
 #
 #########################################################################################
-FROM build-deps AS extensions-minimal
+FROM build-deps AS extensions-minimal-v17
 
 COPY --from=pgrag-build /usr/local/pgsql/ /usr/local/pgsql/
 COPY --from=timescaledb-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pg_cron-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pg_partman-build /usr/local/pgsql/ /usr/local/pgsql/
+
+# PIGEON: the v19 sets leave out the extensions that Neon has deprecated or blocks
+# for new installs (plv8, pgrag, pg_mooncake, pg_ivm), the deferred ones (pg_duckdb),
+# and those whose v19 port is a separate task. See Pigeon's postgres-fork §2.4.
+FROM build-deps AS extensions-minimal-v19
+
 COPY --from=pg_cron-build /usr/local/pgsql/ /usr/local/pgsql/
 COPY --from=pg_partman-build /usr/local/pgsql/ /usr/local/pgsql/
 
@@ -1574,7 +1856,7 @@ COPY --from=pg_partman-build /usr/local/pgsql/ /usr/local/pgsql/
 # Bundle together all the extensions
 #
 #########################################################################################
-FROM build-deps AS extensions-all
+FROM build-deps AS extensions-all-v17
 
 # Public extensions
 COPY --from=postgis-build /usr/local/pgsql/ /usr/local/pgsql/
@@ -1618,13 +1900,42 @@ COPY --from=pg_repack-build /usr/local/pgsql/ /usr/local/pgsql/
 COPY --from=pgaudit-build /usr/local/pgsql/ /usr/local/pgsql/
 COPY --from=pgauditlogtofile-build /usr/local/pgsql/ /usr/local/pgsql/
 
+FROM build-deps AS extensions-all-v19
+
+COPY --from=postgis-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=postgis-build /sfcgal/* /
+COPY --from=pgrouting-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=postgresql-unit-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pgvector-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pgjwt-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=hypopg-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pg_hashids-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=rum-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pgtap-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=ip4r-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=prefix-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=hll-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=plpgsql_check-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pg_hint_plan-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pg_cron-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=rdkit-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pg_uuidv7-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pg_roaringbitmap-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pg_semver-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=wal2json-build /usr/local/pgsql /usr/local/pgsql
+COPY --from=pg_partman-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pgaudit-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pgauditlogtofile-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pg_jsonschema-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=pg_graphql-build /usr/local/pgsql/ /usr/local/pgsql/
+
 #########################################################################################
 #
 # Layer "neon-pg-ext-build"
 # Includes Postgres and all the extensions chosen by EXTENSIONS arg.
 #
 #########################################################################################
-FROM extensions-${EXTENSIONS} AS neon-pg-ext-build
+FROM extensions-${EXTENSIONS}-${PG_VERSION} AS neon-pg-ext-build
 
 #########################################################################################
 #
@@ -1751,7 +2062,7 @@ RUN make PG_VERSION="${PG_VERSION:?}" -C compute
 #
 #########################################################################################
 
-FROM pg-build AS extension-tests
+FROM pg-build AS extension-tests-v17
 ARG PG_VERSION
 # This is required for the PostGIS test
 RUN apt-get update && case $DEBIAN_VERSION in \
@@ -1810,6 +2121,51 @@ COPY --from=pg_repack-build /usr/local/pgsql/ /usr/local/pgsql/
 COPY compute/patches/pg_repack.patch /ext-src
 RUN cd /ext-src/pg_repack-src && patch -p1 </ext-src/pg_repack.patch && rm -f /ext-src/pg_repack.patch
 
+
+FROM pg-build AS extension-tests-v19
+ARG PG_VERSION
+# This is required for the PostGIS test
+RUN apt-get update && case $DEBIAN_VERSION in \
+      bullseye) \
+        apt-get install -y libproj19 libgdal28 time; \
+      ;; \
+      bookworm) \
+        apt-get install -y libgdal32 libproj25 time; \
+      ;; \
+      *) \
+        echo "Unknown Debian version ${DEBIAN_VERSION}" && exit 1 \
+      ;; \
+    esac
+
+COPY docker-compose/ext-src/ /ext-src/
+
+COPY --from=pg-build /postgres /postgres
+COPY --from=postgis-build /usr/local/pgsql/ /usr/local/pgsql/
+COPY --from=postgis-build /ext-src/postgis-src /ext-src/postgis-src
+COPY --from=postgis-build /sfcgal/* /usr
+COPY --from=postgresql-unit-src /ext-src/ /ext-src/
+COPY --from=pgvector-src /ext-src/ /ext-src/
+COPY --from=pgjwt-src /ext-src/ /ext-src/
+COPY --from=hypopg-src /ext-src/ /ext-src/
+COPY --from=pg_hashids-src /ext-src/ /ext-src/
+COPY --from=rum-src /ext-src/ /ext-src/
+COPY --from=pgtap-src /ext-src/ /ext-src/
+COPY --from=ip4r-src /ext-src/ /ext-src/
+COPY --from=prefix-src /ext-src/ /ext-src/
+COPY --from=hll-src /ext-src/ /ext-src/
+COPY --from=plpgsql_check-src /ext-src/ /ext-src/
+COPY --from=pg_hint_plan-src /ext-src/ /ext-src/
+COPY compute/patches/pg_hint_plan_${PG_VERSION:?}.patch /ext-src
+RUN cd /ext-src/pg_hint_plan-src && patch -p1 < /ext-src/pg_hint_plan_${PG_VERSION:?}.patch
+COPY --from=pg_cron-src /ext-src/ /ext-src/
+COPY --from=pg_uuidv7-src /ext-src/ /ext-src/
+COPY --from=pg_roaringbitmap-src /ext-src/ /ext-src/
+COPY --from=pg_semver-src /ext-src/ /ext-src/
+COPY --from=pg_partman-src /ext-src/ /ext-src/
+COPY --from=pg_graphql-src /ext-src/ /ext-src/
+
+FROM extension-tests-${PG_VERSION} AS extension-tests
+ARG PG_VERSION
 COPY --chmod=755 docker-compose/run-tests.sh /run-tests.sh
 RUN echo /usr/local/pgsql/lib > /etc/ld.so.conf.d/00-neon.conf && /sbin/ldconfig
 RUN apt-get update && apt-get install -y libtap-parser-sourcehandler-pgtap-perl jq parallel \
@@ -1829,6 +2185,7 @@ ENV PG_VERSION=${PG_VERSION:?}
 #########################################################################################
 FROM $BASE_IMAGE_SHA
 ARG DEBIAN_VERSION
+ARG PG_VERSION
 
 # Use strict mode for bash to catch errors early
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
@@ -1863,14 +2220,18 @@ RUN apt update && \
         echo "Unknown Debian version ${DEBIAN_VERSION}" && exit 1 \
       ;; \
     esac && \
+    case "${PG_VERSION:?}" in \
+      "v17") BOOST_VERSION=1.74.0 ;; \
+      *) BOOST_VERSION=1.81.0 ;; \
+    esac && \
     apt install --no-install-recommends -y \
         ca-certificates \
         gdb \
         iproute2 \
-        libboost-iostreams1.74.0 \
-        libboost-regex1.74.0 \
-        libboost-serialization1.74.0 \
-        libboost-system1.74.0 \
+        libboost-iostreams${BOOST_VERSION} \
+        libboost-regex${BOOST_VERSION} \
+        libboost-serialization${BOOST_VERSION} \
+        libboost-system${BOOST_VERSION} \
         libcurl4 \
         libevent-2.1-7 \
         libgeos-c1v5 \
