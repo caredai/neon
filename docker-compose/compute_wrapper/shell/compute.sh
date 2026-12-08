@@ -93,7 +93,9 @@ if [[ ${PG_VERSION} -ge 19 ]]; then
   # [pigeon] PostgreSQL 19 lets logical decoding load only the output
   # plugins named in output_plugin_libraries (default "pgoutput,
   # test_decoding"); wal2json is one the compute ships.
-  jq '.spec.cluster.settings += [{"name": "output_plugin_libraries", "value": "pgoutput, test_decoding, wal2json", "vartype": "string"}]' \
+  # [pigeon] pg_partman's pgTAP suite takes more locks per transaction
+  # than the default 64 allows.
+  jq '.spec.cluster.settings += [{"name": "output_plugin_libraries", "value": "pgoutput, test_decoding, wal2json", "vartype": "string"}, {"name": "max_locks_per_transaction", "value": "256", "vartype": "integer"}]' \
     "${CONFIG_FILE}" >"${CONFIG_FILE}.new" && mv "${CONFIG_FILE}.new" "${CONFIG_FILE}"
 fi
 if [[ -n ${ulid_extension} ]]; then
