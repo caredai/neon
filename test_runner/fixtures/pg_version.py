@@ -15,7 +15,7 @@ class PgVersion(StrEnum):
     V19 = "19"
 
     # Postgres Version for tests that uses `fixtures.utils.run_only_on_default_postgres`
-    DEFAULT = V17
+    DEFAULT = V19
 
     # Instead of making version an optional parameter in methods, we can use this fake entry
     # to explicitly rely on the default server version (could be different from pg_version fixture value)

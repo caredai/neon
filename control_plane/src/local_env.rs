@@ -28,7 +28,7 @@ use crate::endpoint_storage::{
 use crate::pageserver::{PAGESERVER_REMOTE_STORAGE_DIR, PageServerNode};
 use crate::safekeeper::SafekeeperNode;
 
-pub const DEFAULT_PG_VERSION: u32 = 17;
+pub const DEFAULT_PG_VERSION: u32 = 19;
 
 //
 // This data structures represents neon_local CLI config

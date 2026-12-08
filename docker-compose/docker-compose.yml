@@ -148,13 +148,13 @@ services:
       context: ./compute_wrapper/
       args:
         - REPOSITORY=${REPOSITORY:-ghcr.io/neondatabase}
-        - COMPUTE_IMAGE=compute-node-v${PG_VERSION:-16}
+        - COMPUTE_IMAGE=compute-node-v${PG_VERSION:-19}
         - TAG=${COMPUTE_TAG:-${TAG:-latest}}
         - http_proxy=${http_proxy:-}
         - https_proxy=${https_proxy:-}
     image: built-compute
     environment:
-      - PG_VERSION=${PG_VERSION:-16}
+      - PG_VERSION=${PG_VERSION:-19}
       - TENANT_ID=${TENANT_ID:-}
       - TIMELINE_ID=${TIMELINE_ID:-}
       #- RUST_BACKTRACE=1
@@ -197,7 +197,7 @@ services:
 
   neon-test-extensions:
     profiles: ["test-extensions"]
-    image: ${REPOSITORY:-ghcr.io/neondatabase}/neon-test-extensions-v${PG_TEST_VERSION:-${PG_VERSION:-16}}:${TEST_EXTENSIONS_TAG:-${TAG:-latest}}
+    image: ${REPOSITORY:-ghcr.io/neondatabase}/neon-test-extensions-v${PG_TEST_VERSION:-${PG_VERSION:-19}}:${TEST_EXTENSIONS_TAG:-${TAG:-latest}}
     environment:
       - PGUSER=${PGUSER:-cloud_admin}
       - PGPASSWORD=${PGPASSWORD:-cloud_admin}
