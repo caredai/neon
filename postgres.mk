@@ -116,6 +116,10 @@ postgres-install-%: postgres-configure-% \
 	$(MAKE) -C $(BUILD_DIR)/$*/contrib/pg_trgm install
 	$(MAKE) -C $(BUILD_DIR)/$*/contrib/amcheck install
 	$(MAKE) -C $(BUILD_DIR)/$*/contrib/test_decoding install
+	# PG 19+: the compute preloads pg_plan_advice
+	if [ -d $(BUILD_DIR)/$*/contrib/pg_plan_advice ]; then \
+		$(MAKE) -C $(BUILD_DIR)/$*/contrib/pg_plan_advice install; \
+	fi
 
 .PHONY: FORCE
 FORCE:

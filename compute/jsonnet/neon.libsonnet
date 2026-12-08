@@ -1,6 +1,5 @@
-local MIN_SUPPORTED_VERSION = 14;
-local MAX_SUPPORTED_VERSION = 17;
-local SUPPORTED_VERSIONS = std.range(MIN_SUPPORTED_VERSION, MAX_SUPPORTED_VERSION);
+# Pigeon builds PostgreSQL 17 (verification baseline) and 19 only.
+local SUPPORTED_VERSIONS = [17, 19];
 
 # If we receive the pg_version with a leading "v", ditch it.
 local pg_version = std.strReplace(std.extVar('pg_version'), 'v', '');
