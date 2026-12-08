@@ -460,6 +460,7 @@ static const struct f_smgr inmem_smgr =
 	.smgr_startreadv = inmem_startreadv,
 	.smgr_fd = inmem_fd,
 	.smgr_owns = inmem_owns,
+	.smgr_reads_synchronously = true,
 #else
 	.smgr_start_unlogged_build = NULL,
 	.smgr_finish_unlogged_build_phase_1 = NULL,

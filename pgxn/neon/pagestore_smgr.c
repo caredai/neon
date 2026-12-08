@@ -2433,6 +2433,8 @@ static const struct f_smgr neon_smgr =
 	.smgr_startreadv = neon_startreadv,
 	.smgr_fd = neon_fd,
 	.smgr_owns = neon_owns,
+	/* reads complete in this backend, see neon_startreadv() */
+	.smgr_reads_synchronously = true,
 #else
 	.smgr_start_unlogged_build = neon_start_unlogged_build,
 	.smgr_finish_unlogged_build_phase_1 = neon_finish_unlogged_build_phase_1,
