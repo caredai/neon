@@ -2456,13 +2456,16 @@ static const struct f_smgr neon_smgr =
  * buffers, and VACUUM and bitmap heap scans then wait for every block in
  * turn. A pageserver read costs far more than a local disk read, so let a
  * backend pin as many buffers as its prefetch ring holds, but never more
- * than a quarter of shared buffers.
+ * than a sixteenth of shared buffers: a parallel query's leader and workers
+ * each get this limit, and with a quarter, five of them streaming at once
+ * pinned every buffer of a 1 MB pool ("no unpinned buffers available").
+ * From 16 MB of shared buffers up the ring size is the smaller bound.
  */
 static uint32
 neon_get_pin_limit(void)
 {
 	uint32		fair_share = NBuffers / (MaxBackends + NUM_AUXILIARY_PROCS);
-	uint32		ring = Min((uint32) readahead_buffer_size, (uint32) NBuffers / 4);
+	uint32		ring = Min((uint32) readahead_buffer_size, (uint32) NBuffers / 16);
 
 	return Max(fair_share, ring);
 }
