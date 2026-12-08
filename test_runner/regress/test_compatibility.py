@@ -416,6 +416,11 @@ def dump_differs(
                 "diff",
                 "--unified",  # Make diff output more readable
                 "--ignore-matching-lines=^--",  # Ignore changes in comments
+                # pg_dump (PG 19, and the 2025-08 minor releases of older
+                # majors) wraps the dump in \restrict/\unrestrict with a
+                # random key, so these lines differ between any two dumps.
+                r"--ignore-matching-lines=^\\restrict ",
+                r"--ignore-matching-lines=^\\unrestrict ",
                 "--ignore-blank-lines",
                 str(first),
                 str(second),
