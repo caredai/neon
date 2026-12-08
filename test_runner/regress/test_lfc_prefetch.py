@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from fixtures.log_helper import log
+from fixtures.pg_version import PgVersion
 from fixtures.utils import USE_LFC
 
 if TYPE_CHECKING:
@@ -18,6 +19,10 @@ def test_lfc_prefetch(neon_simple_env: NeonEnv):
     Test resizing the Local File Cache
     """
     env = neon_simple_env
+    if env.pg_version >= PgVersion.V19:
+        # The index scans below rely on Neon's nbtree index-scan prefetch
+        # (a6f2a366616), which is not ported to v19 yet (pg19-dev-plan).
+        pytest.xfail("nbtree index-scan prefetch is not ported to v19")
     endpoint = env.endpoints.create_start(
         "main",
         config_lines=[
