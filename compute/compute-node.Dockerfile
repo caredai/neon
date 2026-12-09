@@ -263,7 +263,13 @@ RUN case "${PG_VERSION:?}" in \
         echo "unexpected PostgreSQL version" && exit 1 \
     ;; \
     esac && \
-    wget https://download.osgeo.org/postgis/source/postgis-${POSTGIS_VERSION}.tar.gz -O postgis.tar.gz && \
+    # PIGEON: download.osgeo.org fails for hours at a time (HTTP 500/502 or
+    # no answer, 2026-12-09); postgis.net/stuff serves the same release
+    # tarballs, and the checksum still decides.
+    for url in https://download.osgeo.org/postgis/source https://postgis.net/stuff; do \
+        wget --timeout=60 --tries=3 --waitretry=10 --retry-on-http-error=500,502,503,504 \
+            "${url}/postgis-${POSTGIS_VERSION}.tar.gz" -O postgis.tar.gz && break; \
+    done && \
     echo "${POSTGIS_CHECKSUM} postgis.tar.gz" | sha256sum --check && \
     mkdir postgis-src && cd postgis-src && tar xzf ../postgis.tar.gz --strip-components=1 -C .
 
