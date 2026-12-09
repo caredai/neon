@@ -78,6 +78,13 @@ ARG BUILD_TAG
 ARG ADDITIONAL_RUSTFLAGS=""
 ARG IO_ALIGNMENT=512
 ENV CARGO_FEATURES="default"
+# PIGEON: `make neon-pg-ext` below depends on postgres-install-%, which
+# configures and installs PostgreSQL again because this stage has no
+# build/<version> tree. ENV does not carry over from pg-build, so without
+# this the Makefile default (debug: -O0, --enable-cassert) replaced the
+# release build in pg_install (seen as an assertion TRAP in walredo,
+# 2026-12-09).
+ENV BUILD_TYPE=release
 
 # 3. Build cargo dependencies. Note that this step doesn't depend on anything else than
 # `recipe.json`, so the layer can be reused as long as none of the dependencies change.
