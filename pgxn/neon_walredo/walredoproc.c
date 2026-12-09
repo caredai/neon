@@ -492,13 +492,23 @@ CreateFakeSharedMemoryAndSemaphores(void)
 
 	size = CalculateShmemSize();
 
-	/* Dummy implementation of PGSharedMemoryCreate() */
-	hdr = (PGShmemHeader *) malloc(size);
-	if (!hdr)
-		ereport(FATAL,
-				(errcode(ERRCODE_OUT_OF_MEMORY),
-				 errmsg("[neon-wal-redo] can not allocate (pseudo-) shared memory")));
-	Assert(hdr == (void *) MAXALIGN(hdr));
+	/*
+	 * Dummy implementation of PGSharedMemoryCreate(). PG 19's ShmemAllocRaw()
+	 * aligns offsets from the segment start to PG_CACHE_LINE_SIZE (or more,
+	 * for buffer blocks) and asserts that the resulting addresses are aligned
+	 * too, which holds for a page-aligned mmap() segment but not for plain
+	 * malloc(). Align the fake segment like a real one.
+	 */
+	{
+		void	   *seg;
+
+		if (posix_memalign(&seg, PG_IO_ALIGN_SIZE, size) != 0)
+			ereport(FATAL,
+					(errcode(ERRCODE_OUT_OF_MEMORY),
+					 errmsg("[neon-wal-redo] can not allocate (pseudo-) shared memory")));
+		hdr = (PGShmemHeader *) seg;
+	}
+	Assert(hdr == (void *) TYPEALIGN(PG_IO_ALIGN_SIZE, hdr));
 
 	hdr->creatorPID = getpid();
 	hdr->magic = PGShmemMagic;
