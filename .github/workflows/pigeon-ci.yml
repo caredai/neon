@@ -1,0 +1,129 @@
+# CI for caredai/neon on GitHub's free runners.
+#
+# Upstream's build_and_test.yml needs Neon's self-hosted runners, its S3 and
+# Hetzner caches and the closed-source subzero crate, so it cannot run here
+# (Pigeon pg19-dev-plan Q1). This workflow does what the build container in
+# Pigeon's AGENTS.md does on a workstation:
+#
+# - build: PostgreSQL v17 and v19, the pgxn extensions and the Rust workspace
+#   (release, --features testing) inside Neon's build-tools image, on amd64
+#   and arm64. amd64 also runs the Rust unit tests.
+# - regress: test_runner/regress on v19 (the default), amd64, in shards.
+# - The scheduled run adds test_runner/regress on v17, the baseline.
+#
+# The build output lives under /mnt (the runner's large disk), mounted at
+# /build in the container, so paths match the workstation setup.
+name: pigeon-ci
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+
+env:
+  BUILD_TOOLS_IMAGE: ghcr.io/neondatabase/build-tools:pinned-bookworm
+  CARGO_BUILD_FLAGS: --locked --features testing
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          submodules: true
+
+      - name: Prepare the build directory
+        run: .github/scripts/pigeon-ci.sh prepare
+
+      - name: Restore the PostgreSQL build
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: /mnt/build/neon
+          key: pg-${{ matrix.arch }}-${{ hashFiles('vendor/revisions.json', 'Makefile', 'postgres.mk', 'pgxn/**/*.c', 'pgxn/**/*.h', 'pgxn/**/Makefile') }}
+          restore-keys: |
+            pg-${{ matrix.arch }}-
+
+      - name: Build
+        timeout-minutes: 180
+        run: .github/scripts/pigeon-ci.sh build
+
+      - name: Rust unit tests
+        if: matrix.arch == 'x64'
+        timeout-minutes: 90
+        run: .github/scripts/pigeon-ci.sh unit
+
+      - name: Pack the build output
+        run: .github/scripts/pigeon-ci.sh pack
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: neon-${{ matrix.arch }}
+          path: /mnt/neon-build.tar.zst
+          retention-days: 3
+          compression-level: 0
+
+  regress:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_version: ${{ github.event_name == 'schedule' && fromJSON('["19", "17"]') || fromJSON('["19"]') }}
+        group: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          submodules: true
+
+      - name: Prepare the build directory
+        run: .github/scripts/pigeon-ci.sh prepare
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: neon-x64
+          path: /mnt
+
+      - name: Unpack the build output
+        run: .github/scripts/pigeon-ci.sh unpack
+
+      - name: test_runner/regress, v${{ matrix.pg_version }}, group ${{ matrix.group }} of 4
+        timeout-minutes: 100
+        env:
+          PG_VERSION: ${{ matrix.pg_version }}
+          SPLIT_GROUP: ${{ matrix.group }}
+          SPLITS: 4
+        run: .github/scripts/pigeon-ci.sh regress
+
+      - name: Upload test output
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-output-v${{ matrix.pg_version }}-${{ matrix.group }}
+          path: /mnt/build/test_output.tar.zst
+          retention-days: 7
+          if-no-files-found: ignore
