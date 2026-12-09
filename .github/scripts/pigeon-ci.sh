@@ -7,6 +7,9 @@
 set -euo pipefail
 
 BUILD=/mnt/build
+# PACK is the build output handed from the build job to the regress jobs, in a
+# directory the runner user owns (/mnt belongs to root).
+PACK=/mnt/pack/neon-build.tar.zst
 IMAGE=${BUILD_TOOLS_IMAGE:-ghcr.io/neondatabase/build-tools:pinned-bookworm}
 WORKSPACE=${GITHUB_WORKSPACE:-$PWD}
 
@@ -44,7 +47,8 @@ prepare)
   # The images and the Rust target directory (about 16 GB) need more than the
   # free space on the root disk; drop toolchains this workflow does not use.
   sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-  sudo mkdir -p "$BUILD"
+  sudo mkdir -p "$BUILD" "$(dirname "$PACK")"
+  sudo chown "$(id -u):$(id -g)" "$BUILD" "$(dirname "$PACK")"
   df -h / /mnt
   docker pull -q "$IMAGE"
   ;;
@@ -73,13 +77,13 @@ pack)
       -o -path '*/src/test/isolation/isolationtester' -o -path '*/src/test/isolation/pg_isolation_regress' \) -type f
     find cargo-target/release -maxdepth 1 -type f -executable
   } >/tmp/pack.list
-  tar -c -T /tmp/pack.list | zstd -T0 -3 -q -o /mnt/neon-build.tar.zst
-  ls -lh /mnt/neon-build.tar.zst
+  tar -c -T /tmp/pack.list | zstd -T0 -3 -q -o "$PACK"
+  ls -lh "$PACK"
   ;;
 unpack)
   sudo chown "$(id -u):$(id -g)" "$BUILD"
-  zstd -dc /mnt/neon-build.tar.zst | tar -x -C "$BUILD"
-  rm /mnt/neon-build.tar.zst
+  zstd -dc "$PACK" | tar -x -C "$BUILD"
+  rm "$PACK"
   ;;
 regress)
   rc=0

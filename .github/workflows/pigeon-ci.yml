@@ -82,7 +82,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: neon-${{ matrix.arch }}
-          path: /mnt/neon-build.tar.zst
+          path: /mnt/pack/neon-build.tar.zst
           retention-days: 3
           compression-level: 0
 
@@ -106,7 +106,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: neon-x64
-          path: /mnt
+          path: /mnt/pack
 
       - name: Unpack the build output
         run: .github/scripts/pigeon-ci.sh unpack
