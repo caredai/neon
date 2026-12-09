@@ -163,11 +163,14 @@ COPY --from=build --chown=neon:neon /home/nonroot/target/release/endpoint_storag
 COPY --from=build --chown=neon:neon /home/nonroot/target/release/neon_local          /usr/local/bin
 COPY --from=build --chown=neon:neon /home/nonroot/target/release/storage_scrubber    /usr/local/bin
 COPY --from=build /home/nonroot/pg_install/v17 /usr/local/v17/
+# PIGEON: the pageserver runs initdb from <pg_distrib_dir>/v<N>/bin for each
+# tenant's PostgreSQL version, and Pigeon's tenants are on v19.
+COPY --from=build /home/nonroot/pg_install/v19 /usr/local/v19/
 
 # Deprecated: Old deployment scripts use this tarball which contains all the Postgres binaries.
 # That's obsolete, since all the same files are also present under /usr/local/v*. But to keep the
 # old scripts working for now, create the tarball.
-RUN tar -C /usr/local -cvzf /data/postgres_install.tar.gz v17
+RUN tar -C /usr/local -cvzf /data/postgres_install.tar.gz v17 v19
 
 # By default, pageserver uses `.neon/` working directory in WORKDIR, so create one and fill it with the dummy config.
 # Now, when `docker run ... pageserver` is run, it can start without errors, yet will have some default dummy values.
