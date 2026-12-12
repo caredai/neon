@@ -7,6 +7,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use super::connection_with_credentials_provider::ConnectionWithCredentialsProvider;
+use crate::cache::node_info::NodeInfoCache;
 use crate::cache::project_info::ProjectInfoCache;
 use crate::intern::{AccountIdInt, EndpointIdInt, ProjectIdInt, RoleNameInt};
 use crate::metrics::{Metrics, RedisErrors, RedisEventsCount};
@@ -133,19 +134,26 @@ where
 
 struct MessageHandler<C: Send + Sync + 'static> {
     cache: Arc<C>,
+    /// The `wake_compute` cache, if any: endpoint and project notifications
+    /// also drop its entries ([pigeon]).
+    node_info: Option<&'static NodeInfoCache>,
 }
 
 impl<C: Send + Sync + 'static> Clone for MessageHandler<C> {
     fn clone(&self) -> Self {
         Self {
             cache: self.cache.clone(),
+            node_info: self.node_info,
         }
     }
 }
 
 impl MessageHandler<ProjectInfoCache> {
-    pub(crate) fn new(cache: Arc<ProjectInfoCache>) -> Self {
-        Self { cache }
+    pub(crate) fn new(
+        cache: Arc<ProjectInfoCache>,
+        node_info: Option<&'static NodeInfoCache>,
+    ) -> Self {
+        Self { cache, node_info }
     }
 
     #[tracing::instrument(skip(self, msg), fields(session_id = tracing::field::Empty))]
@@ -186,7 +194,7 @@ impl MessageHandler<ProjectInfoCache> {
             | Notification::EndpointSettingsUpdate { .. }
             | Notification::ProjectSettingsUpdate { .. }
             | Notification::AccountSettingsUpdate { .. } => {
-                invalidate_cache(self.cache.clone(), msg.clone());
+                invalidate_cache(self.cache.clone(), self.node_info, msg.clone());
 
                 let m = &Metrics::get().proxy.redis_events_count;
                 match msg {
@@ -211,9 +219,10 @@ impl MessageHandler<ProjectInfoCache> {
                 // To make sure that the entry is invalidated, let's repeat the invalidation in INVALIDATION_LAG seconds.
                 // TODO: include the version (or the timestamp) in the message and invalidate only if the entry is cached before the message.
                 let cache = self.cache.clone();
+                let node_info = self.node_info;
                 tokio::spawn(async move {
                     tokio::time::sleep(INVALIDATION_LAG).await;
-                    invalidate_cache(cache, msg);
+                    invalidate_cache(cache, node_info, msg);
                 });
             }
 
@@ -224,7 +233,24 @@ impl MessageHandler<ProjectInfoCache> {
     }
 }
 
-fn invalidate_cache(cache: Arc<ProjectInfoCache>, msg: Notification) {
+fn invalidate_cache(
+    cache: Arc<ProjectInfoCache>,
+    node_info: Option<&'static NodeInfoCache>,
+    msg: Notification,
+) {
+    // [pigeon] A changed endpoint or project may also have stopped or moved
+    // its compute (a suspended project, a restarted compute), so drop the
+    // cached `wake_compute` answers too: the next connection wakes it again
+    // instead of dialing the old address until the connect timeout.
+    match (&msg, node_info) {
+        (Notification::EndpointSettingsUpdate(ids), Some(node_info)) => {
+            node_info.invalidate_endpoints(ids);
+        }
+        (Notification::ProjectSettingsUpdate(ids), Some(node_info)) => {
+            node_info.invalidate_projects(ids);
+        }
+        _ => {}
+    }
     match msg {
         Notification::EndpointSettingsUpdate(ids) => ids
             .iter()
@@ -284,11 +310,12 @@ async fn handle_messages(
 
 /// Handle console's invalidation messages.
 #[tracing::instrument(name = "redis_notifications", skip_all)]
-pub async fn task_main(
+pub(crate) async fn task_main(
     redis: ConnectionWithCredentialsProvider,
     cache: Arc<ProjectInfoCache>,
+    node_info: Option<&'static NodeInfoCache>,
 ) -> anyhow::Result<Infallible> {
-    let handler = MessageHandler::new(cache);
+    let handler = MessageHandler::new(cache, node_info);
     // 6h - 1m.
     // There will be 1 minute overlap between two tasks. But at least we can be sure that no message is lost.
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60 - 60));

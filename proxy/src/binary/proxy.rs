@@ -580,7 +580,11 @@ pub async fn run() -> anyhow::Result<()> {
         {
             // project info cache and invalidation of that cache.
             let cache = api.caches.project_info.clone();
-            maintenance_tasks.spawn(notifications::task_main(client, cache.clone()));
+            maintenance_tasks.spawn(notifications::task_main(
+                client,
+                cache.clone(),
+                Some(&api.caches.node_info),
+            ));
             maintenance_tasks.spawn(async move { cache.gc_worker().await });
         }
     }
